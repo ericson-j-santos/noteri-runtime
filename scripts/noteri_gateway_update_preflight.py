@@ -37,6 +37,16 @@ def inventory() -> dict[str, object]:
     }
 
 
+
+def safe_reason(reason):
+    fixed = {'LEGACY_RECEIPT_STATE_INVALID': 'LEGACY_RECEIPT_STATE_INVALID', 'LEGACY_MANIFEST_STATE_INVALID': 'LEGACY_MANIFEST_STATE_INVALID', 'LEGACY_RECEIPT_CHANGED': 'LEGACY_RECEIPT_CHANGED', 'LEGACY_MANIFEST_CHANGED': 'LEGACY_MANIFEST_CHANGED', 'HOST_READ_FAILED': 'HOST_READ_FAILED', 'INSTALL_ROOT_INVALID': 'INSTALL_ROOT_INVALID', 'NOTERI_WINDOWS_REQUIRED': 'NOTERI_WINDOWS_REQUIRED', 'FILE_CHANGED': 'FILE_CHANGED', 'FILE_NOT_CONFINED': 'FILE_NOT_CONFINED', 'JSON_INVALID': 'JSON_INVALID', 'BACKUP_REFERENCE_INVALID': 'BACKUP_REFERENCE_INVALID', 'PATH_OUTSIDE_INSTALL_ROOT': 'PATH_OUTSIDE_INSTALL_ROOT', 'estado v2 anterior invalido': 'V2_STATE', 'conjunto v2 anterior divergente': 'V2_SET'}
+    if reason.startswith('arquivo v2 anterior divergente: '):
+        return 'V2_FILE'
+    if reason.startswith('metadado v2 anterior invalido: '):
+        return 'V2_METADATA'
+    return fixed.get(reason, 'UNCLASSIFIED')
+
+
 def main() -> int:
     try:
         print(json.dumps(inventory(), sort_keys=True))
@@ -47,7 +57,7 @@ def main() -> int:
         ) else "HOST_READ_FAILED"
         print(json.dumps({
             "result": "NOTERI_GATEWAY_UPDATE_PREFLIGHT_BLOCKED",
-            "reason": reason,
+            "reason": safe_reason(reason),
         }, sort_keys=True))
         return 3
 

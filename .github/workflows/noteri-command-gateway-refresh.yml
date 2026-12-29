@@ -73,7 +73,8 @@ jobs:
             throw 'NOTERI_GATEWAY_PIN_PREFLIGHT_IDENTITY_INVALID'
           }
           $rules = Join-Path $env:GITHUB_WORKSPACE '_rules'
-          $syncRef = 'origin/main'
+          if ($env:GITHUB_REF -ne 'refs/heads/repair/noteri42-far4025-rc3-13a41985') { throw 'NOTERI_DIAGNOSTIC_REF_INVALID' }
+          $syncRef = 'origin/repair/noteri42-far4025-rc3-13a41985'
           $args = @('--policy', (Join-Path $rules 'config/command-gateway.policy.json'),
             '--repo', $env:GITHUB_WORKSPACE, '--session-prefix', 'noteri-gateway-pins',
             '--correlation-id', $env:CORRELATION_ID,
@@ -108,7 +109,22 @@ jobs:
             '--expected-head', $env:EXPECTED_WORKFLOW_SHA, '--', 'python3', '-B',
             (Join-Path $env:TARGET_PATH 'scripts/noteri_gateway_update_preflight.py'))
           $raw = @(& python3 -B (Join-Path $rules 'scripts/command_gateway.py') @args)
-          if ($LASTEXITCODE -ne 0 -or -not $raw) { throw 'NOTERI_GATEWAY_PIN_INVENTORY_BLOCKED' }
+          $rc = $LASTEXITCODE
+          if ($rc -ne 0 -or -not $raw) {
+            $category = 'NO_VERIFIED_REASON'
+            try {
+              $evt = @($raw)[-1] | ConvertFrom-Json -ErrorAction Stop
+              $detail = $evt.stdout | ConvertFrom-Json -ErrorAction Stop
+              $allowed = @('LEGACY_RECEIPT_STATE_INVALID','LEGACY_MANIFEST_STATE_INVALID','LEGACY_RECEIPT_CHANGED','LEGACY_MANIFEST_CHANGED','HOST_READ_FAILED','INSTALL_ROOT_INVALID','NOTERI_WINDOWS_REQUIRED','FILE_CHANGED','FILE_NOT_CONFINED','JSON_INVALID','BACKUP_REFERENCE_INVALID','PATH_OUTSIDE_INSTALL_ROOT','V2_STATE','V2_SET','V2_FILE','V2_METADATA','UNCLASSIFIED')
+              if ($rc -eq 3 -and $evt.command_exit_code -eq 3 -and
+                  $evt.state_changed -eq $false -and $evt.correlation_id -ceq $env:CORRELATION_ID -and
+                  $detail.result -ceq 'NOTERI_GATEWAY_UPDATE_PREFLIGHT_BLOCKED' -and
+                  $detail.reason -is [string] -and $allowed -ccontains $detail.reason) {
+                $category = $detail.reason
+              }
+            } catch { $category = 'NO_VERIFIED_REASON' }
+            throw "NOTERI_GATEWAY_PIN_INVENTORY_BLOCKED rc=$rc category=$category"
+          }
           $envelope = @($raw)[-1] | ConvertFrom-Json
           if ($envelope.result -ne 'ok' -or $envelope.gateway_exit_code -ne 0 -or
               $envelope.command_exit_code -ne 0 -or $envelope.state_changed -ne $false) {
@@ -200,7 +216,7 @@ jobs:
     name: Independent legacy pin artifact and runner readback
     needs: preflight
     if: inputs.mode == 'preflight'
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, Linux, X64, far4025-independent-validator]
     timeout-minutes: 3
     permissions:
       contents: read
@@ -242,7 +258,7 @@ jobs:
     name: Independent Noteri failure readback
     needs: preflight
     if: inputs.mode == 'diagnose'
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, Linux, X64, far4025-independent-validator]
     timeout-minutes: 3
     permissions:
       contents: read
@@ -475,7 +491,7 @@ jobs:
     name: Independent sanitized updater failure readback
     needs: refresh
     if: always() && inputs.mode == 'update' && needs.refresh.outputs.failure_evidence == 'true'
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, Linux, X64, far4025-independent-validator]
     timeout-minutes: 3
     permissions:
       contents: read
