@@ -104,6 +104,65 @@ def safe_reason(reason):
     return fixed.get(reason, 'UNCLASSIFIED')
 
 
+def reconcile_readonly():
+    import hashlib
+    import sys
+    from pathlib import Path
+    root = refresh.INSTALL_ROOT
+    stage = 'RECEIPT'
+    try:
+        rec, pin = legacy._read_json(root, root / 'update-receipt.json')
+        if (rec.get('result') != 'HOST_UPDATE_BLOCKED' or rec.get('rollback_succeeded') is not True
+                or rec.get('rollback_attempted') is not True):
+            return 'RECEIPT_STATE'
+        stage = 'BACKUP'
+        backup = Path(rec['backup_dir'])
+        if not legacy.BACKUP_NAME.fullmatch(backup.name) or backup.parent != root or legacy._reparse(backup):
+            return 'BACKUP_REFERENCE'
+        stage = 'MANIFEST'
+        path = backup / 'rollback-manifest.json'
+        manifest, digest = legacy._read_json(root, path)
+        if set(manifest['entries']) != legacy.MANAGED_FILES or manifest.get('version') != 2:
+            return 'SCHEMA'
+        stage = 'FILES'
+        def compare():
+            count = 0
+            for name, item in manifest['entries'].items():
+                if item['existed'] is True:
+                    for folder, rel in [(root,name),(backup,'files/'+name)]:
+                        f = refresh.confined_regular_file(folder,rel,label='managed')
+                        if (f.stat().st_size != item['previous_size'] or
+                                refresh.sha256_file(f) != item['previous_sha256']):
+                            return False
+                    count += 1
+                else:
+                    refresh.verify_absent_confined(root,name,label='managed')
+            return count == 7
+        if not compare():
+            return 'FILE_MISMATCH'
+        stage = 'SOURCE'
+        scripts = Path(os.environ['GITHUB_WORKSPACE']) / '_rules' / 'scripts'
+        for name, sha in {"install_command_gateway_host.py":"a5500c9f67e6bcb69a888f8441c22066e0cdef92","update_command_gateway_host.py":"eea7da1b9aa8e4021ce45ec9cd6a13b6226bdeae"}.items():
+            raw = (scripts/name).read_bytes().replace(b'\r\n',b'\n')
+            if hashlib.sha1(b'blob '+str(len(raw)).encode()+b'\0'+raw).hexdigest() != sha:
+                return 'SOURCE_MISMATCH'
+        sys.path.insert(0,str(scripts))
+        import update_command_gateway_host as updater
+        if any(Path(mod.__file__).resolve().parent != scripts.resolve() for mod in (updater,updater.bootstrap)):
+            return 'SOURCE_MISMATCH'
+        stage = 'METADATA'
+        state = updater.reconcile_runtime(root,backup)
+        stage = 'READBACK'
+        if (not compare() or legacy._read_json(root,root/'update-receipt.json')[1] != pin
+                or legacy._read_json(root,path)[1] != digest):
+            return 'DRIFT'
+        if not state['previous_state'] or set(state['entries']) != legacy.MANAGED_FILES:
+            return 'METADATA_MISMATCH'
+        return 'VERIFIED_SEVEN'
+    except Exception:
+        return 'ERROR_'+stage
+
+
 def main() -> int:
     try:
         print(json.dumps(inventory(), sort_keys=True))
@@ -118,6 +177,7 @@ def main() -> int:
             details = dict(zip(('phase','state','source','failure'),exc.args[1:]))
         print(json.dumps({
             **details,
+            "reconciliation": reconcile_readonly() if reason == "BLOCKED_OTHER_SOURCE" else "SKIPPED",
             "result": "NOTERI_GATEWAY_UPDATE_PREFLIGHT_BLOCKED",
             "reason": safe_reason(reason),
         }, sort_keys=True))
