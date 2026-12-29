@@ -200,7 +200,24 @@ def reconcile_readonly():
                         or legacy._read_json(root,root/'update-receipt.json')[1] != pin
                         or legacy._read_json(root,path)[1] != digest):
                     return 'DRIFT'
-                return '_'.join(('POLICY',attr,access,'BOUND' if match else 'UNBOUND'))
+                stage = 'CANONICAL'
+                payload = (scripts.parent/'MANIFEST.json').read_bytes().replace(b'\r\n',b'\n')
+                if hashlib.sha256(payload).hexdigest() != refresh.MANIFEST_SHA256:
+                    return 'SOURCE_MISMATCH'
+                expected = refresh.canonical_files(payload)
+                same = set()
+                for key, item in expected.items():
+                    live = refresh.confined_regular_file(root,key,label='managed')
+                    old = manifest['entries'][key]
+                    if (live.stat().st_size == item['size'] == old['previous_size']
+                            and refresh.sha256_file(live) == item['sha256'] == old['previous_sha256']
+                            and updater.bootstrap._windows_path_matches_persisted_state(live,old['previous_windows_state'])):
+                        same.add(key)
+                if not compare() or legacy._read_json(root,root/'update-receipt.json')[1]!=pin:
+                    return 'DRIFT'
+                return '_'.join(('CANON',str(len(same)), 'SAME' if 'config/policy.json' in same else 'CHANGE',
+                                 'SAME' if 'bin/command_gateway.py' in same else 'CHANGE',
+                                 attr,access,'BOUND' if match else 'UNBOUND'))
         root = official._canonical_install_root(root)
         with official.ExistingUpdateLock(root / 'update.lock'):
             if official._lexists(root / 'update-transaction.json'):
