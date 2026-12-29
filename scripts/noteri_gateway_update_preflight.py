@@ -64,7 +64,16 @@ def inventory() -> dict[str, object]:
                 reason = 'ALREADY_CURRENT_REVERIFY_REQUIRED'
         elif result == 'HOST_UPDATE_BLOCKED':
             if rec.get('source_commit') != legacy.LEGACY_SOURCE_COMMIT:
-                reason = 'BLOCKED_OTHER_SOURCE'
+                phase = rec.get('phase')
+                if phase not in ["self_verification","acquire_update_lock","recover_transaction_journal","read_previous_receipt","verify_legacy_v1_live_state","replay_reconciliation","legacy_v2_existing_stage_readback","download_bundle","idempotent_readback","write_success_receipt","prepare_snapshot","verify_new_v2_snapshot","archive_original_legacy_receipt","legacy_v2_stage_only_preflight","persist_stage_only_receipt","replaceability_preflight","write_transaction_journal","install_runtime","validate_control_plane","finalize_transaction_journal"]:
+                    phase = 'unknown'
+                state = ('UNTOUCHED' if rec.get('mutation_started') is False else
+                         'RESTORED' if rec.get('rollback_succeeded') is True else 'UNCERTAIN')
+                source = ('PIN' if rec.get('source_commit') == refresh.RULES_COMMIT else
+                          'MAIN' if rec.get('source_commit') == '8b1314b304b4a2f4ae1ea5d21da1f8b0225ac294' else 'OTHER')
+                failure = rec.get('failure') or {}
+                err = 'DENIED' if isinstance(failure, dict) and (failure.get('winerror') == 5 or failure.get('type') == 'PermissionError') else 'UNCLASSIFIED'
+                raise refresh.RefreshError('BLOCKED_OTHER_SOURCE',phase.upper(),state,source,err) from None
             elif rec.get('rollback_attempted') is not True:
                 reason = 'ROLLBACK_NOT_ATTEMPTED'
             elif rec.get('rollback_succeeded') is True:
@@ -103,7 +112,12 @@ def main() -> int:
         reason = str(exc) if isinstance(
             exc, (refresh.RefreshError, legacy.PinInventoryBlocked)
         ) else "HOST_READ_FAILED"
+        details = {}
+        if isinstance(exc, refresh.RefreshError) and len(exc.args) == 5 and exc.args[0] == 'BLOCKED_OTHER_SOURCE':
+            reason = exc.args[0]
+            details = dict(zip(('phase','state','source','failure'),exc.args[1:]))
         print(json.dumps({
+            **details,
             "result": "NOTERI_GATEWAY_UPDATE_PREFLIGHT_BLOCKED",
             "reason": safe_reason(reason),
         }, sort_keys=True))

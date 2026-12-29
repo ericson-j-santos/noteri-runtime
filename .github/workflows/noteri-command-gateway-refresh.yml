@@ -121,6 +121,13 @@ jobs:
                   $detail.result -ceq 'NOTERI_GATEWAY_UPDATE_PREFLIGHT_BLOCKED' -and
                   $detail.reason -is [string] -and $allowed -ccontains $detail.reason) {
                 $category = $detail.reason
+                if ($category -ceq 'BLOCKED_OTHER_SOURCE' -and
+                    @('SELF_VERIFICATION','ACQUIRE_UPDATE_LOCK','RECOVER_TRANSACTION_JOURNAL','READ_PREVIOUS_RECEIPT','VERIFY_LEGACY_V1_LIVE_STATE','REPLAY_RECONCILIATION','LEGACY_V2_EXISTING_STAGE_READBACK','DOWNLOAD_BUNDLE','IDEMPOTENT_READBACK','WRITE_SUCCESS_RECEIPT','PREPARE_SNAPSHOT','VERIFY_NEW_V2_SNAPSHOT','ARCHIVE_ORIGINAL_LEGACY_RECEIPT','LEGACY_V2_STAGE_ONLY_PREFLIGHT','PERSIST_STAGE_ONLY_RECEIPT','REPLACEABILITY_PREFLIGHT','WRITE_TRANSACTION_JOURNAL','INSTALL_RUNTIME','VALIDATE_CONTROL_PLANE','FINALIZE_TRANSACTION_JOURNAL','UNKNOWN') -ccontains $detail.phase -and
+                    @('UNTOUCHED','RESTORED','UNCERTAIN') -ccontains $detail.state -and
+                    @('PIN','MAIN','OTHER') -ccontains $detail.source -and
+                    @('DENIED','UNCLASSIFIED') -ccontains $detail.failure) {
+                  Write-Host "FAR_STATUS $($detail.phase) $($detail.state) $($detail.source) $($detail.failure)"
+                }
               }
             } catch { $category = 'NO_VERIFIED_REASON' }
             throw "NOTERI_GATEWAY_PIN_INVENTORY_BLOCKED rc=$rc category=$category"
