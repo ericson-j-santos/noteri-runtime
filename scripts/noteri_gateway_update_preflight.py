@@ -179,7 +179,28 @@ def reconcile_readonly():
             identity = ('BOTH' if pin != official.PRIMARY_RECEIPT_SHA256 and digest != official.ROLLBACK_V2_SHA256
                         else 'RECEIPT' if pin != official.PRIMARY_RECEIPT_SHA256 else 'MANIFEST')
             journal = 'PRESENT' if official._lexists(root/'update-transaction.json') else 'ABSENT'
-            return '_'.join(('VERIFIED7',identity,origin,component,operation,status,journal))
+            stage = 'ACCESS'
+            with official.ExistingUpdateLock(root / 'update.lock'):
+                target = refresh.confined_regular_file(root,'config/policy.json',label='policy')
+                before = updater.bootstrap._windows_persisted_file_state(target)
+                access = 'OPEN'
+                try:
+                    updater._windows_delete_access_probe(target,'config/policy.json')
+                except updater.RuntimeReplaceabilityError as exc:
+                    access = {5:'DENIED',32:'SHARING',33:'LOCKED'}.get(getattr(exc.os_error,'winerror',None),'UNKNOWN')
+                attr = 'READONLY' if updater._target_is_read_only(target) else 'NORMAL'
+                j, jpin = legacy._read_json(root,root/'update-transaction.json')
+                match = (j.get('transaction_id') == rec.get('transaction_id') and
+                         j.get('backup_dir') == rec.get('backup_dir') and
+                         j.get('source_commit') == rec.get('source_commit') and
+                         official.TRANSACTION_ID.fullmatch(str(j.get('transaction_id',''))) and
+                         refresh.HEAD_RE.fullmatch(str(j.get('source_commit',''))))
+                if (not compare() or before != updater.bootstrap._windows_persisted_file_state(target)
+                        or legacy._read_json(root,root/'update-transaction.json')[1] != jpin
+                        or legacy._read_json(root,root/'update-receipt.json')[1] != pin
+                        or legacy._read_json(root,path)[1] != digest):
+                    return 'DRIFT'
+                return '_'.join(('POLICY',attr,access,'BOUND' if match else 'UNBOUND'))
         root = official._canonical_install_root(root)
         with official.ExistingUpdateLock(root / 'update.lock'):
             if official._lexists(root / 'update-transaction.json'):
