@@ -142,7 +142,7 @@ def reconcile_readonly():
             return 'FILE_MISMATCH'
         stage = 'SOURCE'
         scripts = Path(os.environ['GITHUB_WORKSPACE']) / '_rules' / 'scripts'
-        for name, sha in {"install_command_gateway_host.py":"a5500c9f67e6bcb69a888f8441c22066e0cdef92","update_command_gateway_host.py":"eea7da1b9aa8e4021ce45ec9cd6a13b6226bdeae"}.items():
+        for name, sha in {"recover_noteri_gateway_journal.py":"081f99b8cfb1ff348cc4d3038bb0ca3e60138e46","install_command_gateway_host.py":"a5500c9f67e6bcb69a888f8441c22066e0cdef92","update_command_gateway_host.py":"eea7da1b9aa8e4021ce45ec9cd6a13b6226bdeae"}.items():
             raw = (scripts/name).read_bytes().replace(b'\r\n',b'\n')
             if hashlib.sha1(b'blob '+str(len(raw)).encode()+b'\0'+raw).hexdigest() != sha:
                 return 'SOURCE_MISMATCH'
@@ -158,7 +158,27 @@ def reconcile_readonly():
             return 'DRIFT'
         if not state['previous_state'] or set(state['entries']) != legacy.MANAGED_FILES:
             return 'METADATA_MISMATCH'
-        return 'VERIFIED_SEVEN'
+        stage = 'ARCHIVE'
+        import recover_noteri_gateway_journal as official
+        if Path(official.__file__).resolve().parent != scripts.resolve():
+            return 'SOURCE_MISMATCH'
+        if pin != official.PRIMARY_RECEIPT_SHA256 or digest != official.ROLLBACK_V2_SHA256:
+            return 'INCIDENT_MISMATCH'
+        root = official._canonical_install_root(root)
+        with official.ExistingUpdateLock(root / 'update.lock'):
+            if official._lexists(root / 'update-transaction.json'):
+                return 'ACTIVE_JOURNAL'
+            files = [f for b in root.iterdir() if legacy.BACKUP_NAME.fullmatch(b.name)
+                     and not legacy._reparse(b) and b.is_dir() for f in b.iterdir()
+                     if f.name.startswith('recovered-update-transaction-') and f.name.endswith('.json')]
+            if len(files) != 1 or files[0].parent != backup:
+                return 'ARCHIVE_COUNT'
+            stage = 'INSPECTION'
+            first = official._inspect(root, files[0])
+            second = official._inspect(root, files[0])
+            if first != second or Path(first.archive) != files[0] or official._lexists(root/'update-transaction.json'):
+                return 'DRIFT'
+            return 'ARCHIVE_AND_SEVEN_VERIFIED'
     except Exception:
         return 'ERROR_'+stage
 

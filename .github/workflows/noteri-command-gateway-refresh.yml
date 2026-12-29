@@ -126,7 +126,7 @@ jobs:
                     @('UNTOUCHED','RESTORED','UNCERTAIN') -ccontains $detail.state -and
                     @('PIN','MAIN','OTHER') -ccontains $detail.source -and
                     @('DENIED','UNCLASSIFIED') -ccontains $detail.failure) {
-                  if ($detail.reconciliation -is [string] -and $detail.reconciliation -cmatch '^(VERIFIED_SEVEN|ERROR_(RECEIPT|BACKUP|MANIFEST|FILES|SOURCE|METADATA|READBACK)|RECEIPT_STATE|BACKUP_REFERENCE|SCHEMA|FILE_MISMATCH|SOURCE_MISMATCH|DRIFT|METADATA_MISMATCH)$') {
+                  if ($detail.reconciliation -is [string] -and $detail.reconciliation -cmatch '^(ARCHIVE_AND_SEVEN_VERIFIED|ACTIVE_JOURNAL|ARCHIVE_COUNT|INCIDENT_MISMATCH|ERROR_ARCHIVE|ERROR_INSPECTION|VERIFIED_SEVEN|ERROR_(RECEIPT|BACKUP|MANIFEST|FILES|SOURCE|METADATA|READBACK)|RECEIPT_STATE|BACKUP_REFERENCE|SCHEMA|FILE_MISMATCH|SOURCE_MISMATCH|DRIFT|METADATA_MISMATCH)$') {
                     Write-Host "FAR_RECON $($detail.reconciliation)"
                   }
                   Write-Host "FAR_STATUS $($detail.phase) $($detail.state) $($detail.source) $($detail.failure)"
