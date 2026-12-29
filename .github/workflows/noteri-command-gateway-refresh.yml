@@ -41,7 +41,7 @@ jobs:
   preflight:
     if: github.actor == 'ericson-j-santos' && (inputs.mode == 'preflight' || inputs.mode == 'diagnose')
     runs-on: [self-hosted, Windows, X64, noteri, reqsys-dev]
-    timeout-minutes: 7
+    timeout-minutes: 15
     env:
       EXPECTED_WORKFLOW_SHA: ${{ inputs.expected_workflow_sha }}
       EXPECTED_RULES_SHA: ${{ inputs.expected_rules_sha }}
