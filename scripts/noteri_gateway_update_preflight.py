@@ -163,7 +163,23 @@ def reconcile_readonly():
         if Path(official.__file__).resolve().parent != scripts.resolve():
             return 'SOURCE_MISMATCH'
         if pin != official.PRIMARY_RECEIPT_SHA256 or digest != official.ROLLBACK_V2_SHA256:
-            return 'INCIDENT_MISMATCH'
+            if (legacy._read_json(root,root/'update-receipt.json')[1] != pin or
+                    legacy._read_json(root,path)[1] != digest):
+                return 'DRIFT'
+            detail = rec.get('failure') or {}
+            error = detail.get('os_error') or {}
+            component = {'bin/session_launcher.py':'LAUNCHER','bin/session_preflight.py':'PREFLIGHT',
+                         'bin/command_gateway.py':'GATEWAY','config/policy.json':'POLICY',
+                         'bin/session_bootstrap.py':'BOOTSTRAP','bin/runner_version_preflight.py':'RUNNER',
+                         'bin/host_health_check.py':'HEALTH'}.get(detail.get('destination'),'UNKNOWN')
+            operation = 'ACTIVATE' if detail.get('operation') == 'activate_stage' else 'OTHER'
+            status = 'DENIED' if error.get('winerror') == 5 else 'UNKNOWN'
+            origin = {'6f1dbb0a3c769f2c31ffa3b97ad57576f26ac27f':'NOV16',
+                      '289e3f6d25f8ab81127abfc0ede2cda174c5735e':'NOV19'}.get(rec.get('source_commit'),'OTHER')
+            identity = ('BOTH' if pin != official.PRIMARY_RECEIPT_SHA256 and digest != official.ROLLBACK_V2_SHA256
+                        else 'RECEIPT' if pin != official.PRIMARY_RECEIPT_SHA256 else 'MANIFEST')
+            journal = 'PRESENT' if official._lexists(root/'update-transaction.json') else 'ABSENT'
+            return '_'.join(('VERIFIED7',identity,origin,component,operation,status,journal))
         root = official._canonical_install_root(root)
         with official.ExistingUpdateLock(root / 'update.lock'):
             if official._lexists(root / 'update-transaction.json'):
