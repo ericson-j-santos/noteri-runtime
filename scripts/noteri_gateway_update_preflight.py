@@ -122,6 +122,26 @@ def recovery_profile_213(binding, journal):
     return 'MATCH213_POLICY_ONLY'
 
 
+def witness_213(root, manifest_path, previous):
+    """Reread confined inputs in reverse order. Only return digests."""
+    import hashlib
+    paths = (root / 'update-receipt.json', manifest_path, root / 'update-transaction.json')
+    observed = []
+    for path in reversed(paths):
+        if legacy._reparse(path.parent) or legacy._reparse(path) or path.resolve(strict=True) != path:
+            return 'DRIFT'
+        if path.stat().st_size > legacy.MAX_JSON_BYTES or not path.is_file():
+            return 'DRIFT'
+        with path.open('rb') as stream:
+            payload = stream.read(legacy.MAX_JSON_BYTES + 1)
+        if len(payload) > legacy.MAX_JSON_BYTES:
+            return 'DRIFT'
+        observed.insert(0, hashlib.new('sha256', payload).hexdigest())
+    if tuple(observed) != previous:
+        return 'DRIFT'
+    return 'TX213_PROOF_' + '_'.join(observed)
+
+
 def reconcile_readonly():
     import hashlib
     import sys
@@ -253,7 +273,10 @@ def reconcile_readonly():
                         return 'DRIFT'
                     binding = hashlib.sha256(('FAR4025-213-v1|' + pin + '|' + digest + '|' + jpin +
                                               '|' + expected['config/policy.json']['sha256']).encode('ascii')).hexdigest()
-                    return recovery_profile_213(binding, j)
+                    result = recovery_profile_213(binding, j)
+                    if result.startswith('TX213_BINDING_'):
+                        return witness_213(root, path, (pin, digest, jpin))
+                    return result
                 incident = {'50227f5817504ca4b328a962a076d673':'NOV12',
                             '557db8454c36420694ee6d74cec16a1a':'NOV19'}.get(rec.get('transaction_id'),'OTHER')
                 return '_'.join(('RULES213',incident,str(len(same)), 'SAME' if 'config/policy.json' in same else 'CHANGE',

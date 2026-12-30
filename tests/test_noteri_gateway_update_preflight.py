@@ -76,3 +76,19 @@ def test_213_separates_drift_without_promoting_or_exposing_fields():
     assert inspect(pin, dict(j, prepared_at=" ")) == "TX213_TIMESTAMP"
     assert inspect("private", j) == "TX213_INVALID"
     assert inspect("a"*64, j) == "TX213_BINDING_" + "a"*64
+
+
+def test_witness_is_ordered_and_rejects_file_change(tmp_path):
+    import hashlib
+    root = tmp_path.resolve()
+    manifest = root / "rollback-manifest.json"
+    paths = [root / "update-receipt.json", manifest, root / "update-transaction.json"]
+    for i, path in enumerate(paths):
+        path.write_bytes(str(i).encode())
+    pins = tuple(hashlib.sha256(p.read_bytes()).hexdigest() for p in paths)
+    assert preflight.witness_213(root, manifest, pins) == "TX213_PROOF_" + "_".join(pins)
+    for p in paths:
+        old = p.read_bytes()
+        p.write_bytes(b"changed")
+        assert preflight.witness_213(root, manifest, pins) == "DRIFT"
+        p.write_bytes(old)
