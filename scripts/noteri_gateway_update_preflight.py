@@ -205,6 +205,8 @@ def reconcile_readonly():
                 if hashlib.sha256(payload).hexdigest() != refresh.MANIFEST_SHA256:
                     return 'SOURCE_MISMATCH'
                 expected = refresh.canonical_files(payload)
+                # Pinned Rules #213 6861aa7b2dc22d3866bd394a47bd45d89dd2ecea. Six other manifest entries identical.
+                expected['config/policy.json'].update(sha256='b4c0c7d31602aa154c6198a826529d45283f7315f4a0e592477503b6d085c815',size=3210)
                 same = set()
                 for key, item in expected.items():
                     live = refresh.confined_regular_file(root,key,label='managed')
@@ -215,7 +217,11 @@ def reconcile_readonly():
                         same.add(key)
                 if not compare() or legacy._read_json(root,root/'update-receipt.json')[1]!=pin:
                     return 'DRIFT'
-                return '_'.join(('CANON',str(len(same)), 'SAME' if 'config/policy.json' in same else 'CHANGE',
+                if legacy._read_json(root,root/'update-transaction.json')[1]!=jpin or legacy._read_json(root,path)[1]!=digest:
+                    return 'DRIFT'
+                incident = {'50227f5817504ca4b328a962a076d673':'NOV12',
+                            '557db8454c36420694ee6d74cec16a1a':'NOV19'}.get(rec.get('transaction_id'),'OTHER')
+                return '_'.join(('RULES213',incident,str(len(same)), 'SAME' if 'config/policy.json' in same else 'CHANGE',
                                  'SAME' if 'bin/command_gateway.py' in same else 'CHANGE',
                                  attr,access,'BOUND' if match else 'UNBOUND'))
         root = official._canonical_install_root(root)
