@@ -63,3 +63,16 @@ def test_main_fails_closed_with_sanitized_reason(monkeypatch, capsys):
     )
     assert preflight.main() == 3
     assert json.loads(capsys.readouterr().out)["reason"] == "STATE_INVALID"
+
+
+def test_213_separates_drift_without_promoting_or_exposing_fields():
+    inspect = preflight.recovery_profile_213
+    j = dict(version=1, transaction_id="private", source_commit="private",
+             backup_dir="private", prepared_at="private")
+    pin = "9d627fb25b440610c4ce68acf763c087a06dff90836ab80780cc670ae38e4359"
+    assert inspect(pin, j) == "MATCH213_POLICY_ONLY"
+    assert inspect(pin, dict(j, extra=True)) == "TX213_SCHEMA"
+    assert inspect(pin, dict(j, version=True)) == "TX213_VERSION"
+    assert inspect(pin, dict(j, prepared_at=" ")) == "TX213_TIMESTAMP"
+    assert inspect("private", j) == "TX213_INVALID"
+    assert inspect("a"*64, j) == "TX213_BINDING_" + "a"*64

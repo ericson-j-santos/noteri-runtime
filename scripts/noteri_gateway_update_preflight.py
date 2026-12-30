@@ -106,11 +106,19 @@ def safe_reason(reason):
 
 def recovery_profile_213(binding, journal):
     """Identify the restored incident only. No mutation or update authority."""
-    if (set(journal) != {'version','transaction_id','source_commit','backup_dir','prepared_at'}
-            or type(journal.get('version')) is not int or journal['version'] != 1
-            or not isinstance(journal['prepared_at'], str) or not journal['prepared_at'].strip()
-            or binding != '9d627fb25b440610c4ce68acf763c087a06dff90836ab80780cc670ae38e4359'):
-        return 'TRANSACTION_DRIFT'
+    if not isinstance(journal, dict) or set(journal) != {
+            'version','transaction_id','source_commit','backup_dir','prepared_at'}:
+        return 'TX213_SCHEMA'
+    if type(journal['version']) is not int or journal['version'] != 1:
+        return 'TX213_VERSION'
+    if not isinstance(journal['prepared_at'], str) or not journal['prepared_at'].strip():
+        return 'TX213_TIMESTAMP'
+    if binding != '9d627fb25b440610c4ce68acf763c087a06dff90836ab80780cc670ae38e4359':
+        import re
+        if not isinstance(binding, str) or not re.fullmatch('[0-9a-f]{64}', binding):
+            return 'TX213_INVALID'
+        # A fingerprint for comparing observations only. Never a write authorization.
+        return 'TX213_BINDING_' + binding
     return 'MATCH213_POLICY_ONLY'
 
 
