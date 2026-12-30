@@ -219,6 +219,23 @@ def reconcile_readonly():
                     return 'DRIFT'
                 if legacy._read_json(root,root/'update-transaction.json')[1]!=jpin or legacy._read_json(root,path)[1]!=digest:
                     return 'DRIFT'
+                if (match and j.get('version') == 1 and rec.get('mutation_started') is True
+                        and rec.get('phase') == 'install_runtime' and rec.get('source_commit') == '8b1314b304b4a2f4ae1ea5d21da1f8b0225ac294'
+                        and same == legacy.MANAGED_FILES - {'config/policy.json'}
+                        and attr == 'NORMAL' and access == 'OPEN'):
+                    archived = 'recovered-update-transaction-' + j['transaction_id'] + '.json'
+                    if any(official._lexists(b/archived) for b in root.iterdir()
+                           if b.name.startswith('backup-') and not legacy._reparse(b) and b.is_dir()):
+                        return 'ARCHIVE_COUNT'
+                    if not updater.reconcile_runtime(root,backup)['previous_state']:
+                        return 'DRIFT'
+                    if (legacy._read_json(root,root/'update-receipt.json')[1]!=pin or
+                            legacy._read_json(root,root/'update-transaction.json')[1]!=jpin or
+                            legacy._read_json(root,path)[1]!=digest):
+                        return 'DRIFT'
+                    binding = hashlib.sha256(('FAR4025-213-v1|' + pin + '|' + digest + '|' + jpin +
+                                              '|' + expected['config/policy.json']['sha256']).encode('ascii')).hexdigest()
+                    return 'BOUND213_' + binding
                 incident = {'50227f5817504ca4b328a962a076d673':'NOV12',
                             '557db8454c36420694ee6d74cec16a1a':'NOV19'}.get(rec.get('transaction_id'),'OTHER')
                 return '_'.join(('RULES213',incident,str(len(same)), 'SAME' if 'config/policy.json' in same else 'CHANGE',
