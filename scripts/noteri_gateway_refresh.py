@@ -700,6 +700,49 @@ def write_run_receipt(
     return bound
 
 
+RECOVERY_REV = "612cb810c00c59dad09693d09ec6dd17971bd84e"
+RECOVERY_BINDING = "39cb29a91878e3fe747c80c460c79cc56c73e61d14734e4847604a08b867396e"
+RECOVERY_FILES = {
+    "recover_noteri_gateway_journal.py": "aa3deb4cdb32388a98eedb9e4e43d1dd23cf9967cb4b3ca0b6b67a9f4c4c37ea",
+    "install_command_gateway_host.py": "8e0f02904631431858d3fec1f70aceb12f35bad4306e70a2101768e4cb84eb25",
+    "update_command_gateway_host.py": "cd2d698a097d0f7e78c38e77f7258b33f82e0127e1392c4de9eba2152380f30d",
+}
+
+
+def verify_recovery_files(root):
+    for name, digest in RECOVERY_FILES.items():
+        path = confined_regular_file(root, "scripts/" + name, label="recovery")
+        if sha256_file(path) != digest:
+            raise RefreshError("RECOVERY_SOURCE_CHANGED")
+
+
+def governed_recovery_213(repository, workflow_sha, run_id, run_attempt,
+                          recovery, authority):
+    """Only the trusted session controller supplies authority, never workflow input."""
+    validate_execution(repository, workflow_sha, run_id, run_attempt)
+    if os.name != "nt" or socket.gethostname().casefold() != "noteri" or run_attempt != 1:
+        raise RefreshError("RECOVERY_HOST_OR_ATTEMPT")
+    root = Path(recovery.__file__).resolve(strict=True).parents[1]
+    verify_recovery_files(root)
+    for module in (recovery, recovery.bootstrap, recovery.updater, recovery.updater.bootstrap):
+        path = Path(module.__file__).resolve(strict=True)
+        if path.parent != root / "scripts" or path.name not in RECOVERY_FILES:
+            raise RefreshError("RECOVERY_MODULE_ORIGIN")
+    if recovery.BINDING_213 != RECOVERY_BINDING or recovery.SOURCE_213 != RULES_COMMIT:
+        raise RefreshError("RECOVERY_PROFILE_CHANGED")
+    scope = (repository, workflow_sha, run_id, run_attempt, RECOVERY_REV, RECOVERY_BINDING)
+    if authority.verify_independent_run(*scope) is not True:
+        raise RefreshError("RECOVERY_VALIDATOR_REQUIRED")
+
+    def verify_grant(binding, digest, transaction):
+        verify_recovery_files(root)
+        return (binding == RECOVERY_BINDING and
+                digest == RECOVERY_FILES["recover_noteri_gateway_journal.py"] and
+                authority.verify_session_grant(*scope, digest, transaction) is True)
+
+    return recovery.recover_213(INSTALL_ROOT, verify_grant)
+
+
 def run_elevated(
     confirm: str, commit: str, *, repository: str, workflow_sha: str,
     run_id: int, run_attempt: int,

@@ -11,7 +11,7 @@ def test_gateway_refresh_requires_explicit_pinned_dispatch():
     text = WORKFLOW.read_text(encoding="utf-8")
     assert "  workflow_dispatch:" in text
     assert "  push:" not in text
-    assert "options: [preflight, update, diagnose]" in text
+    assert "options: [preflight, update, diagnose, validate213]" in text
     assert "inputs.mode == 'preflight'" in text
     assert "inputs.mode == 'update'" in text
     assert "inputs.mode == 'diagnose'" in text

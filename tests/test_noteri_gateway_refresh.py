@@ -768,3 +768,47 @@ if ($errors.Count -ne 0) {
         timeout=30,
     )
     assert completed.returncode == 0, completed.stderr
+
+
+def test_recovery213_hash_guard(tmp_path, monkeypatch):
+    p = tmp_path / "scripts"
+    p.mkdir()
+    file = p / "fixture.py"
+    file.write_bytes(b"verified")
+    monkeypatch.setattr(m, "RECOVERY_FILES", {file.name: hashlib.sha256(file.read_bytes()).hexdigest()})
+    m.verify_recovery_files(tmp_path)
+    file.write_bytes(b"changed")
+    with pytest.raises(m.RefreshError, match="RECOVERY_SOURCE_CHANGED"):
+        m.verify_recovery_files(tmp_path)
+
+
+def test_recovery213_replay_blocked():
+    with pytest.raises(m.RefreshError, match="RECOVERY_HOST_OR_ATTEMPT"):
+        m.governed_recovery_213(m.EXPECTED_WORKFLOW_REPOSITORY, "a"*40, 1, 2, None, None)
+
+
+def test_recovery213_requires_independent_result_and_specific_grant(monkeypatch, tmp_path):
+    files = tmp_path / "scripts"
+    files.mkdir()
+    path = files / "recover_noteri_gateway_journal.py"
+    path.touch()
+    module = SimpleNamespace(__file__=str(path), BINDING_213=m.RECOVERY_BINDING, SOURCE_213=m.RULES_COMMIT)
+    module.bootstrap = module.updater = module
+    monkeypatch.setattr(m, "os", SimpleNamespace(name="nt"))
+    monkeypatch.setattr(m.socket, "gethostname", lambda: "Noteri")
+    monkeypatch.setattr(m, "verify_recovery_files", lambda root: None)
+    auth = SimpleNamespace(verify_independent_run=lambda *scope: False)
+    args = (m.EXPECTED_WORKFLOW_REPOSITORY, "a"*40, 1, 1, module, auth)
+    with pytest.raises(m.RefreshError, match="RECOVERY_VALIDATOR_REQUIRED"):
+        m.governed_recovery_213(*args)
+    auth.verify_independent_run = lambda *scope: True
+    auth.verify_session_grant = lambda *scope: scope[-1] == "allowed"
+    def simulate(root, permit):
+        digest = m.RECOVERY_FILES[path.name]
+        assert not permit("other", digest, "allowed")
+        assert not permit(m.RECOVERY_BINDING, "bad", "allowed")
+        assert not permit(m.RECOVERY_BINDING, digest, "wrong")
+        assert permit(m.RECOVERY_BINDING, digest, "allowed")
+        return {"simulated": True}
+    module.recover_213 = simulate
+    assert m.governed_recovery_213(*args) == {"simulated": True}

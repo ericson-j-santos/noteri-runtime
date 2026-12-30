@@ -8,7 +8,7 @@ on:
         required: true
         default: preflight
         type: choice
-        options: [preflight, update, diagnose]
+        options: [preflight, update, diagnose, validate213]
       expected_workflow_sha:
         description: Exact Noteri workflow source commit
         required: true
@@ -578,3 +578,31 @@ jobs:
                 .conclusion == "failure" and
                 (.runner_name | ascii_downcase | startswith("noteri")))] | length == 1' >/dev/null
           echo NOTERI_GATEWAY_REFRESH_FAILURE_INDEPENDENT_READBACK_OK
+
+  validate213:
+    if: inputs.mode == 'validate213' && github.repository == 'ericson-j-santos/noteri-runtime' && github.actor == 'ericson-j-santos' && github.triggering_actor == github.actor && github.ref == 'refs/heads/repair/noteri42-far4025-rc3-13a41985' && github.sha == inputs.expected_workflow_sha && inputs.expected_rules_sha == '8b1314b304b4a2f4ae1ea5d21da1f8b0225ac294' && github.run_attempt == 1
+    runs-on: [self-hosted, Linux, X64, far4025-independent-validator]
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          repository: ericson-j-santos/chatgpt-operational-rules
+          ref: 612cb810c00c59dad09693d09ec6dd17971bd84e
+          path: _candidate
+          persist-credentials: false
+      - name: Verify recovery and controller in isolation
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = self-hosted
+          test "$(uname -s)" = Linux
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git -C _candidate rev-parse HEAD)" = 612cb810c00c59dad09693d09ec6dd17971bd84e
+          echo '405382e9b93e1e95ca749b92d4947f7124b9472f01fb96205ac31ebd9f5985ff  _candidate/tests/test_recover_noteri_gateway_journal.py' | sha256sum -c -
+          python3 -IB -c "import runpy,pathlib; runpy.run_path('scripts/noteri_gateway_refresh.py')['verify_recovery_files'](pathlib.Path('_candidate').resolve())"
+          python3 -IB -m unittest discover -s _candidate/tests -p test_recover_noteri_gateway_journal.py
+          python3 -B -m pytest -q tests/test_noteri_gateway_refresh.py -k recovery213
