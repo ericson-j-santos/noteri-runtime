@@ -104,6 +104,16 @@ def safe_reason(reason):
     return fixed.get(reason, 'UNCLASSIFIED')
 
 
+def recovery_profile_213(binding, journal):
+    """Identify the restored incident only. No mutation or update authority."""
+    if (set(journal) != {'version','transaction_id','source_commit','backup_dir','prepared_at'}
+            or type(journal.get('version')) is not int or journal['version'] != 1
+            or not isinstance(journal['prepared_at'], str) or not journal['prepared_at'].strip()
+            or binding != '9d627fb25b440610c4ce68acf763c087a06dff90836ab80780cc670ae38e4359'):
+        return 'TRANSACTION_DRIFT'
+    return 'MATCH213_POLICY_ONLY'
+
+
 def reconcile_readonly():
     import hashlib
     import sys
@@ -235,7 +245,7 @@ def reconcile_readonly():
                         return 'DRIFT'
                     binding = hashlib.sha256(('FAR4025-213-v1|' + pin + '|' + digest + '|' + jpin +
                                               '|' + expected['config/policy.json']['sha256']).encode('ascii')).hexdigest()
-                    return 'BOUND213_' + binding
+                    return recovery_profile_213(binding, j)
                 incident = {'50227f5817504ca4b328a962a076d673':'NOV12',
                             '557db8454c36420694ee6d74cec16a1a':'NOV19'}.get(rec.get('transaction_id'),'OTHER')
                 return '_'.join(('RULES213',incident,str(len(same)), 'SAME' if 'config/policy.json' in same else 'CHANGE',
