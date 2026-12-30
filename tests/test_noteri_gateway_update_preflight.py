@@ -100,3 +100,16 @@ def test_confirmed_fingerprint_is_not_update_permission():
     raw = '|'.join(('FAR4025-213-v1', *preflight.RECONCILED_213, policy))
     assert hashlib.sha256(raw.encode('ascii')).hexdigest() == preflight.BINDING_213
     assert preflight.BINDING_213.startswith('39cb29a9')
+
+
+def test_reconciliation_is_never_a_write_grant(monkeypatch,capsys):
+    def blocked():
+        raise preflight.refresh.RefreshError("BLOCKED_OTHER_SOURCE","UNKNOWN","UNCERTAIN","OTHER","DENIED")
+    monkeypatch.setattr(preflight,"inventory",blocked)
+    for proof,action in [("TX213_CONFIRMED_READONLY","REQUIRE_INDEPENDENT_VALIDATE213_AND_WRITE_GRANT"),
+                         ("ARCHIVE_AND_SEVEN_VERIFIED","VERIFY_ARCHIVE_INDEPENDENTLY"),("DRIFT",None)]:
+        monkeypatch.setattr(preflight,"reconcile_readonly",lambda:proof)
+        assert preflight.main()==3
+        out=json.loads(capsys.readouterr().out)
+        assert out["reason"]=="BLOCKED_OTHER_SOURCE"
+        assert out.get("next_action")==action and not out.get("write_authorized")

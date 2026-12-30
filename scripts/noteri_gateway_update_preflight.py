@@ -326,9 +326,15 @@ def main() -> int:
         if isinstance(exc, refresh.RefreshError) and len(exc.args) == 5 and exc.args[0] == 'BLOCKED_OTHER_SOURCE':
             reason = exc.args[0]
             details = dict(zip(('phase','state','source','failure'),exc.args[1:]))
+        proof = reconcile_readonly() if reason == "BLOCKED_OTHER_SOURCE" else "SKIPPED"
+        if proof == "TX213_CONFIRMED_READONLY":
+            details.update(next_action="REQUIRE_INDEPENDENT_VALIDATE213_AND_WRITE_GRANT",
+                           write_authorized=False)
+        elif proof == "ARCHIVE_AND_SEVEN_VERIFIED":
+            details.update(next_action="VERIFY_ARCHIVE_INDEPENDENTLY", write_authorized=False)
         print(json.dumps({
             **details,
-            "reconciliation": reconcile_readonly() if reason == "BLOCKED_OTHER_SOURCE" else "SKIPPED",
+            "reconciliation": proof,
             "result": "NOTERI_GATEWAY_UPDATE_PREFLIGHT_BLOCKED",
             "reason": safe_reason(reason),
         }, sort_keys=True))

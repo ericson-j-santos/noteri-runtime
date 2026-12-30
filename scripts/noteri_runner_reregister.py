@@ -594,6 +594,167 @@ def install_dedicated(*,source_sha:str,correlation_id:str,idempotency_key:str)->
             "metadata":metadata,"persistence":persistence,
             "actions_qualified":False,"hml_verified":False}
 
+LINUX_CHANNEL = Path("/run/pc24x7/validator213.sock")
+LINUX_CONFIRM = "REGISTER-NOTERI-LINUX-213"
+
+
+def serve_validator213(channel, controller, *, source_sha, machine_digest):
+    """One accepted connection from the existing supervisor. Never binds or starts a service."""
+    import pwd
+    import struct
+    account = pwd.getpwnam(LINUX_ACCOUNT)
+    _, uid, _ = struct.unpack("3i",channel.getsockopt(socket.SOL_SOCKET,socket.SO_PEERCRED,12))
+    if uid == 0 or uid != account.pw_uid:
+        raise BootstrapError("linux_channel_untrusted")
+    root = Path(account.pw_dir)/LINUX_NAME
+    scope = (EXPECTED_REPOSITORY,LINUX_NAME,LINUX_LABEL,machine_digest,source_sha)
+    channel.settimeout(150)
+    seq = 0
+    with channel.makefile("rb") as stream:
+        def receive(expected, **fields):
+            nonlocal seq
+            seq += 1
+            line = stream.readline(4097)
+            if len(line)>4096 or not line.endswith(b"\n"):
+                raise BootstrapError("linux_controller_denied")
+            request = json.loads(line,object_pairs_hook=_unique_object)
+            if request != dict(protocol="pc24x7/validator213/v1",seq=seq,scope=list(scope),
+                               operation=expected,**fields):
+                raise BootstrapError("linux_controller_denied")
+
+        def send(operation,value):
+            reply=dict(ok=True,operation=operation,scope=list(scope),seq=seq,value=value)
+            channel.sendall(json.dumps(reply).encode()+b"\n")
+
+        def registry():
+            receive("registry")
+            catalog=controller.registry(EXPECTED_REPOSITORY)
+            row=_linux_record(catalog)
+            send("registry",catalog)
+            return row
+
+        receive("acquire")
+        with controller.exclusive_registration(*scope):
+            send("acquire",True)
+            receive("verify_isolation")
+            if controller.verify_isolated_guest(*scope) is not True:
+                raise BootstrapError("isolation_unverified")
+            send("verify_isolation",True)
+            receive("verify_distribution",root=str(root),version=RUNNER_VERSION)
+            if controller.verify_linux_distribution(root,RUNNER_VERSION,*scope) is not True:
+                raise BootstrapError("linux_bundle_unverified")
+            send("verify_distribution",True)
+            row=registry()
+            if row is None:
+                receive("registration_token_once")
+                send("registration_token_once",controller.registration_token_once(*scope))
+                row=registry()
+            if not row:
+                raise BootstrapError("registration_not_confirmed")
+            if row["status"]=="offline" and row.get("busy") is False:
+                receive("ensure_single_listener",root=str(root),runner_id=row["id"])
+                if controller.ensure_single_listener(root,row["id"],*scope) is not True:
+                    raise BootstrapError("listener_not_confirmed")
+                send("ensure_single_listener",True)
+            current=registry()
+            if not current or current["id"]!=row["id"] or current["status"]!="online":
+                raise BootstrapError("listener_not_confirmed")
+
+
+class GuestController213:
+    """One authenticated local session, one lease. Disconnect releases the lease."""
+    def __init__(self, channel):
+        self.channel = channel
+        self.stream = channel.makefile("rb")
+        self.sequence = 0
+        self.scope = None
+
+    @classmethod
+    def connect(cls):
+        import struct
+        path = LINUX_CHANNEL
+        for part in (path.parent.parent, path.parent, path):
+            meta = part.lstat()
+            if meta.st_uid or stat.S_ISLNK(meta.st_mode) or meta.st_mode & 0o002:
+                raise BootstrapError("linux_channel_untrusted")
+            if part != path and (not stat.S_ISDIR(meta.st_mode) or meta.st_mode & 0o020):
+                raise BootstrapError("linux_channel_untrusted")
+        if not stat.S_ISSOCK(meta.st_mode):
+            raise BootstrapError("linux_channel_untrusted")
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
+            sock.settimeout(30)
+            sock.connect(str(path))
+            _, uid, _ = struct.unpack("3i", sock.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
+            if uid != 0:
+                raise BootstrapError("linux_channel_untrusted")
+            return cls(sock.dup())
+
+    def _request(self, operation, **fields):
+        self.sequence += 1
+        request = dict(protocol="pc24x7/validator213/v1", seq=self.sequence,
+                       scope=list(self.scope), operation=operation, **fields)
+        self.channel.sendall(json.dumps(request).encode()+b"\n")
+        line = self.stream.readline(1048577)
+        if len(line)>1048576 or not line.endswith(b"\n"):
+            raise BootstrapError("linux_controller_denied")
+        reply = json.loads(line, object_pairs_hook=_unique_object)
+        if (reply.get("ok") is not True or reply.get("seq") != self.sequence
+                or reply.get("scope") != request["scope"] or reply.get("operation") != operation):
+            raise BootstrapError("linux_controller_denied")
+        return reply["value"]
+
+    def exclusive_registration(self, *scope):
+        self.scope = scope
+        return self
+
+    def __enter__(self):
+        if self._request("acquire") is not True:
+            raise BootstrapError("linux_controller_denied")
+        return self
+
+    def __exit__(self, *exc):
+        self.close()
+
+    def close(self):
+        self.stream.close()
+        self.channel.close()
+
+    def verify_isolated_guest(self,*scope):
+        return self._request("verify_isolation")
+
+    def verify_linux_distribution(self,root,version,*scope):
+        return self._request("verify_distribution", root=str(root), version=version)
+
+    def registry(self,repo):
+        return self._request("registry")
+
+    def registration_token_once(self,*scope):
+        return self._request("registration_token_once")
+
+    def ensure_single_listener(self,root,runner_id,*scope):
+        if self._request("ensure_single_listener",root=str(root),runner_id=runner_id) is not True:
+            raise BootstrapError("listener_not_confirmed")
+
+
+def linux_entry(a):
+    if (sys.platform != "linux" or a.repository != EXPECTED_REPOSITORY
+            or a.confirm != LINUX_CONFIRM or a.inspect_only or a.correlation_id
+            or a.idempotency_key):
+        raise BootstrapError("linux_arguments_invalid")
+    import pwd
+    root = Path(pwd.getpwuid(os.geteuid()).pw_dir) / LINUX_NAME
+    _linux_identity(root,a.machine_digest)
+    try:
+        controller = GuestController213.connect()
+    except OSError:
+        raise BootstrapError("linux_channel_unavailable") from None
+    try:
+        return install_linux_validator(root,machine_digest=a.machine_digest,
+                                       source_sha=a.source_sha,controller=controller)
+    finally:
+        controller.close()
+
+
 def main()->int:
     p=argparse.ArgumentParser()
     source=p.add_mutually_exclusive_group(required=True)
@@ -601,6 +762,8 @@ def main()->int:
     source.add_argument("--inspect-installed",action="store_true")
     source.add_argument("--install-dedicated",action="store_true")
     source.add_argument("--keepalive-dedicated",action="store_true")
+    source.add_argument("--install-linux-validator",action="store_true")
+    p.add_argument("--machine-digest")
     p.add_argument("--inspect-only",action="store_true")
     p.add_argument("--source-sha")
     p.add_argument("--correlation-id")
@@ -608,6 +771,10 @@ def main()->int:
     p.add_argument("--repository",default=EXPECTED_REPOSITORY); p.add_argument("--confirm",required=True)
     a=p.parse_args()
     try:
+        if a.install_linux_validator:
+            result=linux_entry(a)
+            print(json.dumps(result,sort_keys=True))
+            return 0
         validate(socket.gethostname(),a.repository,a.confirm)
         if a.install_dedicated:
             out=install_dedicated(source_sha=a.source_sha or "",
@@ -647,6 +814,11 @@ def main()->int:
                  "source_sha_invalid","correlation_id_invalid","idempotency_key_invalid",
                  "control_metadata_invalid","pywin32_missing","windows_identity_missing",
                  "stable_script_hash_mismatch","windows_required")
+        allowed += ("linux_channel_unavailable","linux_channel_untrusted","linux_controller_denied",
+                    "linux_arguments_invalid","validator_account_required","noteri_guest_mismatch",
+                    "linux_x64_unprivileged_required","isolation_unverified","linux_bundle_unverified",
+                    "validator_identity_conflict","validator_duplicate","listener_not_confirmed",
+                    "registration_mismatch","registration_not_confirmed","local_registration_conflict")
         allowed += IDENTITY_ERRORS
         state=next((item for item in allowed if reason == item),"bootstrap_failed")
         print(json.dumps({"ok":False,"result":"RUNNER_REREGISTRATION_BLOCKED",

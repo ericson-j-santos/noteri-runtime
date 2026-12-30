@@ -299,3 +299,75 @@ def test_linux_isolation_registration_and_replay(tmp_path,monkeypatch):
     ctl.verify_isolated_guest=lambda *_:True
     assert install()==install()==dict(runner_id=33,registered=True,physical_validation=False)
     assert calls==["configure","start"]
+
+
+@pytest.mark.skipif(sys.platform != "linux",reason="Linux local socket")
+@pytest.mark.parametrize("fault",["scope","seq","operation","denied",None])
+def test_validator_channel(fault):
+    scope=(m.EXPECTED_REPOSITORY,m.LINUX_NAME,m.LINUX_LABEL,"a"*64,"b"*40)
+    left,right=m.socket.socketpair()
+    left.settimeout(1)
+    ctl=m.GuestController213(left)
+    try:
+        with right:
+            reply=dict(seq=1,scope=list(scope),operation="acquire",ok=True,value=True)
+            if fault:
+                reply["ok" if fault=="denied" else fault]=False
+            right.sendall(m.json.dumps(reply).encode()+b"\n")
+            if fault:
+                with pytest.raises(m.BootstrapError,match="linux_controller_denied"):
+                    with ctl.exclusive_registration(*scope):
+                        pytest.fail("unexpected grant")
+            else:
+                with ctl.exclusive_registration(*scope):
+                    assert m.json.loads(right.recv(4096))["scope"]==list(scope)
+    finally:
+        ctl.close()
+
+
+@pytest.mark.skipif(sys.platform != "linux",reason="guest entry")
+def test_linux_cli_no_windows_or_write_without_controller(monkeypatch,capsys):
+    monkeypatch.setattr(sys,"argv",["installer","--install-linux-validator","--confirm",
+        m.LINUX_CONFIRM,"--machine-digest","a"*64,"--source-sha","b"*40])
+    monkeypatch.setattr(m,"_linux_identity",lambda *_:None)
+    def unavailable():
+        raise FileNotFoundError("private-path")
+    monkeypatch.setattr(m.GuestController213,"connect",unavailable)
+    monkeypatch.setattr(m,"validate",lambda *_:pytest.fail("Windows path"))
+    monkeypatch.setattr(m.subprocess,"run",lambda *_:pytest.fail("write"))
+    assert m.main()==3
+    out=capsys.readouterr().out
+    assert "private-path" not in out and m.json.loads(out)["state"]=="linux_channel_unavailable"
+
+
+@pytest.mark.skipif(sys.platform!="linux",reason="SO_PEERCRED")
+def test_guest_to_supervisor_readback(monkeypatch,tmp_path):
+    import pwd
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+    from concurrent.futures import ThreadPoolExecutor
+    if m.os.getuid()==0:
+        pytest.skip("requires unprivileged peer")
+    monkeypatch.setattr(pwd,"getpwnam",lambda _:SimpleNamespace(pw_uid=m.os.getuid(),pw_dir=str(tmp_path)))
+    root=tmp_path/m.LINUX_NAME
+    (root/"bin").mkdir(parents=True)
+    (root/"bin"/"Runner.Listener").touch()
+    (root/".runner").write_text(m.json.dumps(dict(agentId=33,agentName=m.LINUX_NAME,
+        gitHubUrl=m.EXPECTED_URL,workFolder="_work")))
+    row=dict(name=m.LINUX_NAME,id=33,os="Linux",status="online",busy=False,
+             labels=[dict(name=x) for x in ("self-hosted","Linux","X64",m.LINUX_LABEL)])
+    trusted=SimpleNamespace(exclusive_registration=lambda *_:nullcontext(),
+        verify_isolated_guest=lambda *_:True,verify_linux_distribution=lambda *_:True,
+        registry=lambda *_:dict(total_count=1,runners=[row]))
+    monkeypatch.setattr(m,"_linux_identity",lambda *_:None)
+    args=dict(source_sha="b"*40,machine_digest="a"*64)
+    left,right=m.socket.socketpair()
+    left.settimeout(2)
+    with ThreadPoolExecutor(1) as pool,right:
+        future=pool.submit(m.serve_validator213,right,trusted,**args)
+        client=m.GuestController213(left)
+        try:
+            assert m.install_linux_validator(root,controller=client,**args)["runner_id"]==33
+        finally:
+            client.close()
+        future.result(timeout=2)
