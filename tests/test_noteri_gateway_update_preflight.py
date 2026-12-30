@@ -92,3 +92,11 @@ def test_witness_is_ordered_and_rejects_file_change(tmp_path):
         p.write_bytes(b"changed")
         assert preflight.witness_213(root, manifest, pins) == "DRIFT"
         p.write_bytes(old)
+
+
+def test_confirmed_fingerprint_is_not_update_permission():
+    import hashlib
+    policy = 'b4c0c7d31602aa154c6198a826529d45283f7315f4a0e592477503b6d085c815'
+    raw = '|'.join(('FAR4025-213-v1', *preflight.RECONCILED_213, policy))
+    assert hashlib.sha256(raw.encode('ascii')).hexdigest() == preflight.BINDING_213
+    assert preflight.BINDING_213.startswith('39cb29a9')

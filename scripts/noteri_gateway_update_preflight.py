@@ -104,6 +104,14 @@ def safe_reason(reason):
     return fixed.get(reason, 'UNCLASSIFIED')
 
 
+# Verified by separate digest calculation from Noteri run 52843523751.
+# Evidence only. No journal move, update admission or receipt promotion.
+RECONCILED_213 = ('acfe8fa8977852e40ec37d14eec6d8777c75e1abe52466e1ecf49ed69d3b69e9',
+                  '828f70beec83ea4a7961c417c17f3865d117fc98a3f453aa4327e92651ae3dd4',
+                  'f2109d779e1c0f3cb7f7aeb65ebce9738b644ba2d3fd332fa147af9d9d663ade')
+BINDING_213 = '39cb29a91878e3fe747c80c460c79cc56c73e61d14734e4847604a08b867396e'
+
+
 def recovery_profile_213(binding, journal):
     """Identify the restored incident only. No mutation or update authority."""
     if not isinstance(journal, dict) or set(journal) != {
@@ -139,6 +147,8 @@ def witness_213(root, manifest_path, previous):
         observed.insert(0, hashlib.new('sha256', payload).hexdigest())
     if tuple(observed) != previous:
         return 'DRIFT'
+    if previous == RECONCILED_213:
+        return 'TX213_CONFIRMED_READONLY'
     return 'TX213_PROOF_' + '_'.join(observed)
 
 
@@ -275,7 +285,10 @@ def reconcile_readonly():
                                               '|' + expected['config/policy.json']['sha256']).encode('ascii')).hexdigest()
                     result = recovery_profile_213(binding, j)
                     if result.startswith('TX213_BINDING_'):
-                        return witness_213(root, path, (pin, digest, jpin))
+                        proof = witness_213(root, path, (pin, digest, jpin))
+                        if proof == 'TX213_CONFIRMED_READONLY' and binding != BINDING_213:
+                            return 'DRIFT'
+                        return proof
                     return result
                 incident = {'50227f5817504ca4b328a962a076d673':'NOV12',
                             '557db8454c36420694ee6d74cec16a1a':'NOV19'}.get(rec.get('transaction_id'),'OTHER')
