@@ -797,7 +797,8 @@ def test_recovery213_requires_independent_result_and_specific_grant(monkeypatch,
     monkeypatch.setattr(m, "os", SimpleNamespace(name="nt"))
     monkeypatch.setattr(m.socket, "gethostname", lambda: "Noteri")
     monkeypatch.setattr(m, "verify_recovery_files", lambda root: None)
-    auth = SimpleNamespace(verify_independent_run=lambda *scope: False)
+    auth = object.__new__(m.RecoveryAuthority213)
+    auth.verify_independent_run = lambda *scope: False
     args = (m.EXPECTED_WORKFLOW_REPOSITORY, "a"*40, 1, 1, module, auth)
     with pytest.raises(m.RefreshError, match="RECOVERY_VALIDATOR_REQUIRED"):
         m.governed_recovery_213(*args)
@@ -812,3 +813,28 @@ def test_recovery213_requires_independent_result_and_specific_grant(monkeypatch,
         return {"simulated": True}
     module.recover_213 = simulate
     assert m.governed_recovery_213(*args) == {"simulated": True}
+
+
+def test_recovery213_session_and_independent_receipt(tmp_path):
+    scope = (m.EXPECTED_WORKFLOW_REPOSITORY, "b"*40, 101, 1, m.RECOVERY_REV, m.RECOVERY_BINDING)
+    run = dict(id=99, head_sha=scope[1], repository={"full_name": scope[0]},
+               path=".github/workflows/noteri-command-gateway-refresh.yml",
+               head_branch="repair/noteri42-far4025-rc3-13a41985", event="workflow_dispatch",
+               run_attempt=1, status="completed", conclusion="success", actor={"login":"ericson-j-santos"})
+    job = dict(name="validate213", runner_id=42, status="completed", conclusion="success",
+               labels=["self-hosted","Linux","X64","far4025-independent-validator"],
+               run_id=99, head_sha=scope[1], steps=[dict(name="Verify recovery and controller in isolation",
+               status="completed", conclusion="success")])
+    state = dict(status="materialized", session_id="test", reserved_worktree=str(tmp_path))
+    gateway = SimpleNamespace(enforce_session=lambda *a, risk: state if risk == 2 else {})
+    auth = m.RecoveryAuthority213(gateway, {"require_session_bootstrap":True}, "test", tmp_path,
+        lambda url: {"jobs":[job],"total_count":1} if "jobs?" in url else run, 99, 42,
+        lambda **kw: kw["transaction_id"] == "a"*32 and kw["validation_run"] == 99)
+    args = (*scope, m.RECOVERY_FILES["recover_noteri_gateway_journal.py"])
+    assert auth.verify_session_grant(*args, "a"*32)
+    assert not auth.verify_session_grant(*args, "b"*32)
+    for obj, key, value in [(state,"status","reserved"),(job,"runner_id",21),
+            (run,"run_attempt",2),(run,"head_sha","c"*40),(job,"steps",[]),(job,"conclusion","skipped")]:
+        old, obj[key] = obj[key], value
+        assert not auth.verify_session_grant(*args, "a"*32)
+        obj[key] = old

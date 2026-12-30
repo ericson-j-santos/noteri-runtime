@@ -716,6 +716,65 @@ def verify_recovery_files(root):
             raise RefreshError("RECOVERY_SOURCE_CHANGED")
 
 
+class RecoveryAuthority213:
+    """Dependencies are supplied by the trusted controller, never workflow inputs."""
+    def __init__(self, gateway, policy, session_id, worktree, github_get,
+                 validation_run, validator_id, verify_write_receipt):
+        self.gateway, self.policy, self.session_id = gateway, policy, session_id
+        self.worktree, self.github_get = worktree, github_get
+        self.validation_run, self.validator_id = validation_run, validator_id
+        self.verify_write_receipt = verify_write_receipt
+
+    def verify_independent_run(self, repo, sha, run, attempt, revision, binding):
+        if (repo != EXPECTED_WORKFLOW_REPOSITORY or attempt != 1 or
+                revision != RECOVERY_REV or binding != RECOVERY_BINDING or
+                type(self.validator_id) is not int or self.validator_id <= 0 or
+                self.validator_id == 21 or type(self.validation_run) is not int or
+                self.validation_run <= 0 or self.validation_run == run):
+            return False
+        url = f"/repos/{repo}/actions/runs/{self.validation_run}"
+        result = self.github_get(url)
+        if (result.get("id") != self.validation_run or result.get("head_sha") != sha
+                or result.get("repository", {}).get("full_name") != repo
+                or result.get("path") != ".github/workflows/noteri-command-gateway-refresh.yml"
+                or result.get("head_branch") != "repair/noteri42-far4025-rc3-13a41985"
+                or result.get("event") != "workflow_dispatch" or result.get("run_attempt") != 1
+                or result.get("status") != "completed" or result.get("conclusion") != "success"
+                or result.get("actor", {}).get("login") != "ericson-j-santos"):
+            return False
+        page = self.github_get(url + "/attempts/1/jobs?per_page=100")
+        jobs = page.get("jobs", [])
+        matches = [j for j in jobs if j.get("name") == "validate213"]
+        if page.get("total_count") != len(jobs) or len(matches) != 1:
+            return False
+        job = matches[0]
+        return (job.get("run_id") == self.validation_run and job.get("head_sha") == sha
+                and job.get("runner_id") == self.validator_id and job.get("status") == "completed"
+                and job.get("conclusion") == "success"
+                and {"self-hosted","Linux","X64","far4025-independent-validator"} <= set(job.get("labels", []))
+                and any(step.get("name") == "Verify recovery and controller in isolation"
+                        and step.get("conclusion") == "success" and step.get("status") == "completed"
+                        for step in job.get("steps", [])))
+
+    def verify_session_grant(self, repo, sha, run, attempt, revision, binding, digest, transaction):
+        scope = (repo, sha, run, attempt, revision, binding)
+        if (digest != RECOVERY_FILES["recover_noteri_gateway_journal.py"]
+                or not re.fullmatch("[0-9a-f]{32}", transaction)
+                or self.policy.get("require_session_bootstrap") is not True
+                or not self.verify_independent_run(*scope)):
+            return False
+        session = self.gateway.enforce_session(self.policy, self.session_id, self.worktree, risk=2)
+        if (session.get("status") != "materialized" or session.get("session_id") != self.session_id
+                or Path(session["reserved_worktree"]).resolve(strict=True) != self.worktree.resolve(strict=True)):
+            return False
+        return self.verify_write_receipt(
+            action="archive-journal-213", host="Noteri", session_id=self.session_id,
+            repository=repo, source_sha=sha, run_id=run, attempt=attempt,
+            recovery_revision=revision, binding=binding, recovery_digest=digest,
+            transaction_id=transaction, validation_run=self.validation_run,
+            validator_id=self.validator_id) is True
+
+
 def governed_recovery_213(repository, workflow_sha, run_id, run_attempt,
                           recovery, authority):
     """Only the trusted session controller supplies authority, never workflow input."""
@@ -731,7 +790,7 @@ def governed_recovery_213(repository, workflow_sha, run_id, run_attempt,
     if recovery.BINDING_213 != RECOVERY_BINDING or recovery.SOURCE_213 != RULES_COMMIT:
         raise RefreshError("RECOVERY_PROFILE_CHANGED")
     scope = (repository, workflow_sha, run_id, run_attempt, RECOVERY_REV, RECOVERY_BINDING)
-    if authority.verify_independent_run(*scope) is not True:
+    if not isinstance(authority, RecoveryAuthority213) or authority.verify_independent_run(*scope) is not True:
         raise RefreshError("RECOVERY_VALIDATOR_REQUIRED")
 
     def verify_grant(binding, digest, transaction):
