@@ -271,6 +271,7 @@ def launch(
     metadata_path: Path,
     confirm: str,
     timeout_seconds: int,
+    gateway_upgrade=None,
 ) -> dict[str, Any]:
     validate_launcher(host=socket.gethostname(), platform=os.name, confirm=confirm)
     source_sha = watchdog.validate_source_sha(source_sha)
@@ -283,6 +284,18 @@ def launch(
     runner_home = Path(str(metadata["runner_home"])).resolve()
 
     current = task_status()
+    if gateway_upgrade is not None:
+        # Update-only capability injected by the governed session, never by CLI.
+        if not task_headless_ready(current) or metadata_path != watchdog.metadata_path():
+            raise LauncherError("EXISTING_TASK_REQUIRED")
+        receipt = gateway_upgrade(repo_root, source_sha)
+        if receipt.get("result") not in {"UPGRADE_VERIFIED", "ALREADY_CURRENT"}:
+            raise LauncherError("UPDATE_NOT_VERIFIED")
+        if receipt.get("target_sha") != source_sha or not task_headless_ready(task_status()):
+            raise LauncherError("UPDATE_READBACK_FAILED")
+        attest_installed_release(load_metadata(metadata_path), source_sha, watchdog_source)
+        return {**receipt, "ok": False, "installation_verified": True,
+                "runtime_verified": False, "result": "INDEPENDENT_RUNTIME_PROOF_REQUIRED"}
     if task_headless_ready(current):
         attest_installed_release(metadata, source_sha, watchdog_source)
         finalized = finalize(metadata_path, current)

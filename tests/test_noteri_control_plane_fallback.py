@@ -757,3 +757,31 @@ def test_ready_task_must_not_bypass_stale_sha_or_attempt_uac(
             confirm=launcher.LAUNCH_CONFIRM, timeout_seconds=15,
         )
     assert source.is_file()
+
+
+@pytest.mark.parametrize("ready", [True,False])
+def test_governed_update_only(monkeypatch,tmp_path,ready):
+    launcher = _version_launcher_module(monkeypatch)
+    root, source, local, release, version, meta = _installed_watchdog_fixture(tmp_path)
+    monkeypatch.setattr(launcher, "validate_launcher", lambda **_: None)
+    monkeypatch.setattr(launcher, "load_metadata", lambda _: meta)
+    monkeypatch.setattr(launcher.watchdog, "runtime_root", lambda: local)
+    monkeypatch.setattr(launcher, "task_status", lambda: dict(
+        exists=ready, enabled=True, trigger_at_startup=True,logon_type="S4U"))
+    calls=[]
+    def update(repo, target):
+        calls.append(target)
+        meta["source_sha"]=target
+        return dict(result="UPGRADE_VERIFIED",target_sha=target)
+    meta["source_sha"]="b"*40
+    def run():
+        return launcher.launch(repo_root=root,source_sha=version,metadata_path=local/"metadata.json",
+            confirm=launcher.LAUNCH_CONFIRM,timeout_seconds=20,gateway_upgrade=update)
+    if ready:
+        receipt=run()
+        assert receipt["installation_verified"] and not receipt["runtime_verified"]
+        assert not receipt["ok"] and calls==[version]
+    else:
+        with pytest.raises(launcher.LauncherError,match="EXISTING_TASK_REQUIRED"):
+            run()
+        assert not calls
