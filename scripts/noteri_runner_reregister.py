@@ -479,6 +479,102 @@ def start(root:Path)->int:
     if process.poll() is not None: raise BootstrapError("listener_failed")
     return int(process.pid)
 
+LINUX_LABEL = "far4025-independent-validator"
+LINUX_NAME = "Noteri-linux-validate213"
+LINUX_ACCOUNT = "pc24x7-validator"
+
+
+def _linux_identity(root, machine_digest):
+    if sys.platform != "linux" or os.uname().machine != "x86_64" or os.geteuid() == 0:
+        raise BootstrapError("linux_x64_unprivileged_required")
+    import pwd
+    account = pwd.getpwuid(os.geteuid())
+    if account.pw_name != LINUX_ACCOUNT or account.pw_dir != str(root.parent):
+        raise BootstrapError("validator_account_required")
+    if root != root.resolve(strict=True) or root.name != LINUX_NAME:
+        raise BootstrapError("validator_root_invalid")
+    for folder in (root.parent, root):
+        info = folder.stat()
+        if info.st_uid != os.geteuid() or info.st_mode & 0o077:
+            raise BootstrapError("private_directory_required")
+    mid = Path("/etc/machine-id").read_text().strip()
+    if len(mid) != 32 or not all(c in '0123456789abcdef' for c in mid) or not int(mid,16):
+        raise BootstrapError("machine_identity_invalid")
+    if hashlib.sha256(mid.encode()).hexdigest() != machine_digest:
+        raise BootstrapError("noteri_guest_mismatch")
+
+
+def _linux_record(catalog):
+    rows = catalog["runners"]
+    if catalog["total_count"] != len(rows):
+        raise BootstrapError("incomplete_registry")
+    matches = []
+    for row in rows:
+        labels = {x["name"].casefold() for x in row["labels"]}
+        if row["name"].casefold() == LINUX_NAME.casefold() or LINUX_LABEL in labels:
+            if (row["name"] != LINUX_NAME or row["os"].casefold() != "linux"
+                    or not {"self-hosted","linux","x64",LINUX_LABEL} <= labels
+                    or type(row["id"]) is not int or row["id"] <= 0 or row["id"] == 21):
+                raise BootstrapError("validator_identity_conflict")
+            matches.append(row)
+    if len(matches) > 1:
+        raise BootstrapError("validator_duplicate")
+    return matches[0] if matches else None
+
+
+def install_linux_validator(root, *, machine_digest, source_sha, controller):
+    """Trusted PC24x7 guest entry. Controller owns isolation attestation, lease and token."""
+    import fcntl
+    if not isinstance(source_sha,str) or len(source_sha)!=40 or any(c not in "0123456789abcdef" for c in source_sha):
+        raise BootstrapError("source_sha_invalid")
+    _linux_identity(root, machine_digest)
+    scope = (EXPECTED_REPOSITORY, LINUX_NAME, LINUX_LABEL, machine_digest, source_sha)
+    with controller.exclusive_registration(*scope):
+        lock = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            if controller.verify_isolated_guest(*scope) is not True:
+                raise BootstrapError("isolation_unverified")
+            listener = root / "bin" / "Runner.Listener"
+            if (not listener.is_file() or listener.resolve() != listener or
+                    controller.verify_linux_distribution(root, RUNNER_VERSION, *scope) is not True):
+                raise BootstrapError("linux_bundle_unverified")
+            marker = root / ".runner"
+            row = _linux_record(controller.registry(EXPECTED_REPOSITORY))
+            if row is None:
+                if any(os.path.lexists(root / x) for x in (".runner",".credentials",".credentials_rsaparams")):
+                    raise BootstrapError("local_registration_conflict")
+                env = dict(PATH="/usr/bin:/bin", HOME=str(root.parent), LANG="C.UTF-8")
+                token = controller.registration_token_once(*scope)
+                if not isinstance(token,str) or len(token)<20 or not token.isalnum():
+                    raise BootstrapError("registration_token_invalid")
+                env["ACTIONS_RUNNER_INPUT_TOKEN"] = token
+                try:
+                    result = subprocess.run([str(listener),"configure","--unattended","--url",
+                        EXPECTED_URL,"--name",LINUX_NAME,"--labels",LINUX_LABEL,"--work","_work",
+                        "--disableupdate"],cwd=root,env=env,stdin=subprocess.DEVNULL,
+                        stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=120,check=False)
+                finally:
+                    env.clear()
+                if result.returncode:
+                    raise BootstrapError("linux_configuration_failed")
+                row = _linux_record(controller.registry(EXPECTED_REPOSITORY))
+            if not row or marker.is_symlink() or not marker.is_file():
+                raise BootstrapError("registration_not_confirmed")
+            local = json.loads(marker.read_text(encoding="utf-8-sig"))
+            if (local.get("agentId") != row["id"] or local.get("agentName") != LINUX_NAME
+                    or local.get("gitHubUrl") != EXPECTED_URL or local.get("workFolder") != "_work"):
+                raise BootstrapError("registration_mismatch")
+            if row["status"] == "offline" and row.get("busy") is False:
+                controller.ensure_single_listener(root, row["id"], *scope)
+            current = _linux_record(controller.registry(EXPECTED_REPOSITORY))
+            if not current or current["id"] != row["id"] or current["status"] != "online":
+                raise BootstrapError("listener_not_confirmed")
+            return {"runner_id":row["id"],"registered":True,"physical_validation":False}
+        finally:
+            os.close(lock)
+
+
 def install_dedicated(*,source_sha:str,correlation_id:str,idempotency_key:str)->dict:
     root,prepared=prepare_dedicated_home()
     identity=local_identity(root)

@@ -254,3 +254,48 @@ def test_marker_change_during_read_is_rejected(home,monkeypatch):
   return item
  monkeypatch.setattr(m.os,'fstat',changed)
  with pytest.raises(m.BootstrapError,match='runner_marker_changed'): m.configured(home)
+
+def test_linux_registry_guards():
+    row = dict(name=m.LINUX_NAME, os="Linux", id=33,
+               labels=[dict(name=x) for x in ("self-hosted","Linux","X64",m.LINUX_LABEL)])
+    for rows,n in [([row,row],2),([row],2),([dict(row,id=21)],1),
+                   ([dict(row,os="Windows")],1),([dict(row,labels=[])],1)]:
+        with pytest.raises(m.BootstrapError):
+            m._linux_record(dict(runners=rows,total_count=n))
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux flock")
+def test_linux_isolation_registration_and_replay(tmp_path,monkeypatch):
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+    root=tmp_path/m.LINUX_NAME
+    (root/"bin").mkdir(parents=True)
+    (root/"bin"/"Runner.Listener").touch()
+    monkeypatch.setattr(m,"_linux_identity",lambda *_: None)
+    rows=[]
+    calls=[]
+    def configure(args,**kw):
+        assert "Z"*32 not in args and kw["env"]["ACTIONS_RUNNER_INPUT_TOKEN"]=="Z"*32
+        assert "--replace" not in args
+        calls.append("configure")
+        rows.append(dict(name=m.LINUX_NAME,os="Linux",id=33,status="offline",busy=False,
+            labels=[dict(name=x) for x in ("self-hosted","Linux","X64",m.LINUX_LABEL)]))
+        (root/".runner").write_text(m.json.dumps(dict(agentId=33,agentName=m.LINUX_NAME,
+            gitHubUrl=m.EXPECTED_URL,workFolder="_work")))
+        return SimpleNamespace(returncode=0)
+    def start(*args):
+        calls.append("start")
+        rows[0]["status"]="online"
+    monkeypatch.setattr(m.subprocess,"run",configure)
+    ctl=SimpleNamespace(exclusive_registration=lambda *_:nullcontext(),
+        verify_isolated_guest=lambda *_:False,verify_linux_distribution=lambda *_:True,
+        registry=lambda *_:dict(runners=rows,total_count=len(rows)),
+        registration_token_once=lambda *_:"Z"*32,ensure_single_listener=start)
+    def install():
+        return m.install_linux_validator(root,machine_digest="a"*64,source_sha="b"*40,controller=ctl)
+    with pytest.raises(m.BootstrapError,match="isolation_unverified"):
+        install()
+    assert not calls
+    ctl.verify_isolated_guest=lambda *_:True
+    assert install()==install()==dict(runner_id=33,registered=True,physical_validation=False)
+    assert calls==["configure","start"]
