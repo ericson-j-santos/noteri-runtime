@@ -1875,6 +1875,29 @@ jobs:
           }
           "target=$($session.target_path)" | Add-Content $env:GITHUB_OUTPUT
           "session=$($session.session_id)" | Add-Content $env:GITHUB_OUTPUT
+      - name: Start only verified idle task for incident 53019429107
+        if: inputs.validation_run == '53019429107' && github.sha == inputs.expected_workflow_sha
+        shell: powershell
+        env:
+          TARGET_PATH: ${{ steps.session.outputs.target }}
+          SESSION_ID: ${{ steps.session.outputs.session }}
+          VALIDATION: ${{ inputs.validation_run }}
+          PYTHONDONTWRITEBYTECODE: "1"
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:VALIDATION -cnotmatch '^[1-9][0-9]{0,17}$') { throw 'VALIDATION_RUN_REQUIRED' }
+          $rules = Join-Path $env:GITHUB_WORKSPACE '_rules/scripts'
+          $action = 'noteri.gateway.startwatch213.dev'
+          $scope = 'repo://noteri-runtime/environment/dev'
+          $ref = "issue-42-startwatch213-$($env:GITHUB_RUN_ID)-$($env:SESSION_ID)-$($env:VALIDATION)-d191e2a6"
+          $argv = @('--action-id',$action,'--scope',$scope,'--environment','dev','--repo-root',$env:TARGET_PATH,'--expected-head',$env:GITHUB_SHA,'--script','scripts/noteri_startwatch213.py','--arg=--start-existing','--expires-minutes','5','--authorization-ref',$ref,'--confirm','AUTHORIZE-SPECIFIC-RISK3-ACTION')
+          $raw = & python3 -B (Join-Path $rules 'set_owner_risk3_action.py') @argv
+          if ($LASTEXITCODE -ne 0 -or -not $raw) { throw 'BINDING_BLOCKED' }
+          $receipt = @($raw)[-1] | ConvertFrom-Json
+          if ($receipt.status -ne 'authorized' -or $receipt.git_head -ne $env:GITHUB_SHA -or $receipt.broad_development_mode_changed -ne $false) { throw 'INVALID_RECEIPT' }
+          & python3 -B (Join-Path $rules 'owner_risk3_gateway.py') --action-id $action --scope $scope --cwd $env:TARGET_PATH --timeout 280 --correlation-id $env:CORRELATION_ID
+          if ($LASTEXITCODE -ne 0) { throw 'STARTWATCH213_GATEWAY_BLOCKED' }
+          Write-Host "STARTWATCH213 authorized_run=$env:VALIDATION"
       - id: observed
         name: Observe three new supervisor events
         if: always() && steps.session.outcome == 'success'

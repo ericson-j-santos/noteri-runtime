@@ -1,0 +1,49 @@
+"""Start only the existing verified idle task, once."""
+import datetime as dt
+import hashlib
+import json
+import os
+from pathlib import Path
+import socket
+import time
+import subprocess
+
+PIN = "d191e2a645717a6c4ebbfdf0ed8c35e26f1a0711"
+root = Path(os.environ["LOCALAPPDATA"]) / "ReqSys" / "NoteriControlPlaneWatchdog"
+script = root / "releases" / PIN / "scripts" / "noteri_control_plane_watchdog.py"
+
+def check(ok, reason):
+    if not ok:
+        print("CYCLES blocked="+reason, flush=True)
+        raise SystemExit(1)
+
+def read(name):
+    return json.loads((root / (name + ".json")).read_text(encoding="utf-8-sig"))
+
+
+import sys
+import noteri_control_plane_watchdog as watchdog
+check(sys.argv[1:]==["--start-existing"],"intent")
+check(socket.gethostname().lower()=="noteri" and watchdog.runtime_profile()=="NORMAL","profile")
+m=read("metadata")
+check(m["source_sha"]==PIN and Path(m["release_script"])==script,"version")
+check(hashlib.sha256(script.read_bytes()).hexdigest()==m["release_sha256"]=="98903a22246c90f1f68d8ce99d063bffe1946cbb9babf8ca7f822390e5631107","digest")
+args=subprocess.list2cmdline([str(script),"watch","--runner-home",m["runner_home"]])
+ps=Path(os.environ["SystemRoot"])/"System32/WindowsPowerShell/v1.0/powershell.exe"
+cmd=r"""
+$ErrorActionPreference='Stop'
+$s=New-Object -ComObject Schedule.Service
+$s.Connect()
+$t=$s.GetFolder('\Automation').GetTask('ReqSysNoteriControlPlaneWatchdog')
+$d=$t.Definition
+$a=$d.Actions.Item(1)
+if($d.Actions.Count -ne 1 -or $a.Type -ne 0 -or $a.Arguments -ine $env:EXPECTED_ARGS -or $a.Path -notmatch '\\python(w)?\.exe$' -or !(Test-Path -LiteralPath $a.Path -PathType Leaf)){exit 31}
+if($d.Settings.MultipleInstances -ne 2 -or $d.Principal.RunLevel -ne 0 -or !$t.Enabled){exit 32}
+if($t.State -eq 4){exit 0}
+if(Get-CimInstance Win32_Process -Filter "Name like 'python%.exe'" | Where-Object { $_.CommandLine -match 'noteri_control_plane_watchdog\.py' }){exit 33}
+if($t.State -ne 3 -or $t.GetInstances(0).Count -ne 0){exit 34}
+$instance=$t.Run($null)
+Start-Sleep -Seconds 4
+if($t.State -ne 4 -or $t.GetInstances(0).Count -ne 1){exit 35}
+"""
+sys.exit(subprocess.run([str(ps),"-NoProfile","-NonInteractive","-Command",cmd],env=dict(os.environ,EXPECTED_ARGS=args),timeout=25).returncode)

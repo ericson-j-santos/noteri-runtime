@@ -48,7 +48,7 @@ Get-CimInstance Win32_Process -Filter "Name='python.exe' OR Name='pythonw.exe' O
     for line in result.stdout.decode(errors="ignore").splitlines():
         if re.fullmatch("[a-z0-9_ =-]{1,150}",line): print("CYCLES "+line,flush=True)
     check(result.returncode==0,"process_query")
-    procs = [json.loads(line) for line in result.stdout.splitlines() if line.strip()]
+    procs = [json.loads(line) for line in result.stdout.splitlines() if line.startswith(b'[')]
     print("CYCLES watchers=%d pinned=%d" % (len(procs), sum(p[2] for p in procs)), flush=True)
     check(len(procs) == 1 and procs[0][2], "active_version")
     return digest, procs[0]
