@@ -30,7 +30,7 @@ def test_approval(fault,monkeypatch):
         with pytest.raises(SystemExit):check()
 
 
-@pytest.mark.parametrize("fault",["ok","expired","owner_readonly","different_job","different_peer"])
+@pytest.mark.parametrize("fault",["ok","expired","owner_readonly","different_job","different_peer","wrong_reservation","dirty","wrong_revision"])
 def test_gateway_exchange(monkeypatch,tmp_path,fault):
     from types import SimpleNamespace
     op=n.TRANSPORT["operation"]
@@ -52,6 +52,7 @@ def test_gateway_exchange(monkeypatch,tmp_path,fault):
         assert req["run_id"]=="42" and deadline==180
         return {"noteri":"3"*64},dict(session_id="s",correlation_id="c",expires=180,run_id="42"),"test"
     monkeypatch.setattr(n,"approve_once",decision)
+    monkeypatch.setattr(n,"access213",lambda *a,**kw:lambda path:{})
     monkeypatch.setattr(n,"ReservationSigner",lambda *args:object())
     def handler(**args):
         assert len(events)==1 and events[0]["run_id"]=="42" and events[0]["noteri"]=="3"*64
@@ -60,7 +61,13 @@ def test_gateway_exchange(monkeypatch,tmp_path,fault):
         assert local["run_id"]=="60" and local["session_id"]=="s"
         return args["gateway"]
     supervisor=SimpleNamespace(_peer213=peer,_frame213=frame,windows_validator213_once=handler)
-    owner=dict(operation=op,write=fault!="owner_readonly",run_id="99" if fault=="different_job" else "60",
+    monkeypatch.setenv("CORRELATION_ID","owner-60")
+    monkeypatch.setenv("GITHUB_SHA","a"*40)
+    gw.enforce_session=lambda policy,sid,cwd,risk:dict(status="materialized",host="Noteri",
+        correlation_id="owner-60",session_id="bad" if fault=="wrong_reservation" else sid,
+        base_head="a"*40,worktree_head="b"*40 if fault=="wrong_revision" else "a"*40,base_status_count=0)
+    gw.git_state=lambda *args:SimpleNamespace(head="a"*40,status_count=int(fault=="dirty"))
+    owner=dict(session_id="owner",correlation_id="owner-60",operation=op,write=fault!="owner_readonly",run_id="99" if fault=="different_job" else "60",
                workflow_sha="a"*40,issued=100,expires=105 if fault=="expired" else 180)
     def run():return n.serve_approved_213(supervisor,object(),None,None,gw,owner)
     if fault=="ok":

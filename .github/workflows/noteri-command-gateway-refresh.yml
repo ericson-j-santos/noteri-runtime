@@ -259,6 +259,8 @@ jobs:
               $answer.audit.github -cnotmatch '^[a-z_]+$') { throw 'INVALID_READBACK' }
           if ($answer.access -cnotmatch '^[a-z_]{2,24}$') { throw 'ACCESS_INVALID' }
           if ($answer.version -cnotmatch '^[a-z_]{2,25}$') { throw 'VERSION_INVALID' }
+          if ($answer.independent -cnotmatch '^(verified|unavailable|mismatch)$') { throw 'READBACK_INVALID' }
+          Write-Host "POLICY213 independent=$($answer.independent)"
           Write-Host "VERSION213 $($answer.version)"
           Write-Host "ACCESS213 $($answer.access)"
           Write-Host "PEER213 $($answer.peer)"

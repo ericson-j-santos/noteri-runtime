@@ -56,7 +56,7 @@ def version_status(data,now):
     return "supported"
 
 
-def access213(desktop,*,version=False):
+def access213(desktop,*,version=False,reader=False):
     import subprocess
     local=Path(os.environ["LOCALAPPDATA"])
     cli=next((q for q in (Path(r"C:\Program Files\GitHub CLI\gh.exe"),local/"Programs"/"GitHub CLI"/"gh.exe")
@@ -73,6 +73,15 @@ def access213(desktop,*,version=False):
         user=get("user")
         if not user.get("login"):return "no_session"
         if user["login"].casefold()!="ericson-j-santos":return "other_account"
+        if reader:
+            def read_run(path):
+                import re
+                prefix="repos/"+REPO+"/actions/runs/"
+                check(path.startswith(prefix) and re.fullmatch(r"[1-9][0-9]{0,19}(/attempts/1/jobs[?]per_page=100)?",path[len(prefix):]),107)
+                result=get(path)
+                check(isinstance(result,dict) and result,108)
+                return result
+            return read_run
         if version:
             from datetime import datetime,timezone
             return version_status(get("repos/ericson-j-santos/noteri-runtime/actions/runners/deprecations/2.338.0"),datetime.now(timezone.utc))
@@ -365,6 +374,40 @@ class ReservationSigner:
         ed(dec(trust["public_key"]),raw,signature)
         return signature
 
+def independently_read_213():
+    # Verify visibility only. A past run never authorizes a new signature.
+    try:
+        get=access213(False,reader=True)
+        if not callable(get):return "unavailable"
+        path="repos/"+REPO+"/actions/runs/52972295559"
+        run=get(path)
+        jobs=get(path+"/attempts/1/jobs?per_page=100")
+        if (run["head_sha"]!=DESKTOP_SHA or run["workflow_id"]!=475136604
+            or run["repository"]["full_name"]!=REPO or run["id"]!=52972295559
+            or run["run_attempt"]!=1 or run["status"]!="completed"
+            or jobs["total_count"]!=len(jobs["jobs"])):return "mismatch"
+        matches=[j for j in jobs["jobs"] if j["name"]=="validator213" and j["run_id"]==run["id"]
+                 and j["head_sha"]==DESKTOP_SHA and j["runner_name"]=="DESKTOP-PDQK954-runtime"
+                 and "self-hosted" in j["labels"]]
+        return "verified" if len(matches)==1 else "mismatch"
+    except (Exception,SystemExit):
+        return "unavailable"
+
+
+def enforce_owner_213(gateway,policy,owner):
+    # A materialized checkout is required in addition to a separate write grant.
+    cwd=Path(__file__).resolve(strict=True).parent.parent
+    reservation=gateway.enforce_session(policy,owner["session_id"],cwd,risk=2)
+    sha=os.environ["GITHUB_WORKFLOW_SHA"]
+    check(reservation["status"]=="materialized" and reservation["host"].casefold()=="noteri"
+          and reservation["correlation_id"]==owner["correlation_id"]==os.environ["CORRELATION_ID"]
+          and reservation["session_id"]==owner["session_id"]
+          and reservation["base_head"]==reservation["worktree_head"]==sha==os.environ["GITHUB_SHA"]
+          and reservation["base_status_count"]==0,109)
+    state=gateway.git_state(cwd,True,policy)
+    check(state.head==sha and state.status_count==0,110)
+
+
 def serve_approved_213(supervisor,stream,github_get,local_hardware,gateway,owner_session):
     """One authenticated stream, one independently admitted owner action, no listener."""
     check(os.environ.get("GITHUB_REPOSITORY")=="ericson-j-santos/noteri-runtime"
@@ -381,14 +424,19 @@ def serve_approved_213(supervisor,stream,github_get,local_hardware,gateway,owner
           and type(owner_session["issued"]) is int and type(owner_session["expires"]) is int
           and owner_session["issued"]<=time.time()<owner_session["expires"]<=owner_session["issued"]+300,103)
     supervisor._peer213(stream,TRANSPORT["desktop_tls_sha256"])
+    enforce_owner_213(gateway,base,owner_session)
+    github_get=access213(False,reader=True)
+    check(callable(github_get),111)
     request=supervisor._frame213(stream,timeout=10)
     trust,grant,signature=approve_once(supervisor,stream,request,github_get,local_hardware,owner_session["expires"])
+    enforce_owner_213(gateway,base,owner_session)
     local=dict(owner_session,session_id=grant["session_id"],correlation_id=grant["correlation_id"])
     local["expires"]=min(local["expires"],grant["expires"])
     class Scoped:
         active=True
         def load_policy(self,target):
             check(self.active and target==path and gateway.load_policy(path)==base and time.time()<local["expires"],104)
+            enforce_owner_213(gateway,base,owner_session)
             return dict(base,validator213_954=dict(trust,approved_session=dict(local)))
         def __getattr__(self,k):
             return getattr(gateway,k)
@@ -425,7 +473,7 @@ if __name__=="__main__":
                 state="blocked_"+str(int(e.code))
             except Exception as e:
                 state="blocked_"+type(e).__name__
-            print(json.dumps(dict(audit=audit,peer=peer,state=state,access=access213(False),version=access213(False,version=True))))
+            print(json.dumps(dict(independent=independently_read_213(),audit=audit,peer=peer,state=state,access=access213(False),version=access213(False,version=True))))
         else:
             main(True)
     except Exception:
