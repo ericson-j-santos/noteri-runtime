@@ -72,6 +72,31 @@ def access213(desktop):
     except (KeyError,ValueError,OSError,subprocess.TimeoutExpired):return "unavailable"
 
 
+def private_link(local,remote):
+    import socket,ipaddress
+    if socket.gethostname().casefold()!=local.casefold():return "wrong_host",None
+    status,pair=private_peer(local,remote)
+    if status=="available":return "overlay",pair
+    if status not in {"not_installed","missing","inactive"}:return status,None
+    # Resolve only the assigned peer. No discovery packets to arbitrary ports.
+    def private(ip):
+        return any(ip in ipaddress.ip_network(n) for n in ("10.0.0.0/8","172.16.0.0/12","192.168.0.0/16"))
+    def names(host):
+        return {ipaddress.IPv4Address(i[4][0]) for i in socket.getaddrinfo(host,None,socket.AF_INET,socket.SOCK_STREAM)}
+    try:
+        peer=names(remote)
+        own=names(local)
+        if len(peer)!=1:return "ambiguous",None
+        dest,=peer
+        if not private(dest) or dest in own:return "rejected",None
+        with socket.socket(socket.AF_INET,socket.SOCK_DGRAM) as route:
+            route.connect((str(dest),443))
+            src=ipaddress.IPv4Address(route.getsockname()[0])
+        if src not in own or not private(src) or src==dest:return "rejected",None
+        return "lan_candidate",(str(src),str(dest))
+    except (OSError,ValueError):return "unresolved",None
+
+
 def private_peer(local,remote):
     import subprocess,ipaddress
     cli=Path(r"C:\Program Files\Tailscale\tailscale.exe")
@@ -146,7 +171,7 @@ def main(create):
 
 
 
-DESKTOP_SHA="0f2a4113b12be0781e4ce7937f1b85c4446c9b9a"
+DESKTOP_SHA="d7db46226cc6b58f556bf4ac3cf2e9146992d98a"
 REPO="ericson-j-santos/desktop-pc24x7-runtime"
 
 def verify_request(request,run,jobs,trust,hardware):
@@ -322,7 +347,7 @@ if __name__=="__main__":
             check(socket.gethostname().casefold()=="noteri",100)
             config=Path(os.environ["LOCALAPPDATA"])/"ReqSys"/"CommandGateway"/"config"
             audit=readiness(config)
-            try: peer=private_peer("Noteri",TRANSPORT["host"])[0]
+            try: peer=private_link("Noteri",TRANSPORT["host"])[0]
             except Exception: peer="unverified"
             import contextlib,io
             state="ok"
