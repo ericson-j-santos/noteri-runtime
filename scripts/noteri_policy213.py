@@ -111,7 +111,7 @@ def main(create):
 
 
 
-DESKTOP_SHA="7fc2f8fc917e051e4808bbcec401c5098a3d73b7"
+DESKTOP_SHA="d0462349c7681a6a262e2e3d610d3e3a913de06f"
 REPO="ericson-j-santos/desktop-pc24x7-runtime"
 
 def verify_request(request,run,jobs,trust,hardware):

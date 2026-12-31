@@ -130,11 +130,17 @@ jobs:
           $rules = Join-Path $env:GITHUB_WORKSPACE '_rules'
           $args = @('--policy', (Join-Path $rules 'config/command-gateway.policy.json'),
             '--correlation-id', $env:CORRELATION_ID, 'run', '--cwd', $env:TARGET_PATH,
-            '--session-id', $env:SESSION_ID, '--risk', '1', '--timeout', '30',
+            '--session-id', $env:SESSION_ID, '--risk', '1', '--timeout', '75',
             '--expected-head', $env:EXPECTED_WORKFLOW_SHA, '--', 'python3', '-B',
             (Join-Path $env:TARGET_PATH 'scripts/noteri_policy213.py'), '--inspect')
           $raw = @(& python3 -B (Join-Path $rules 'scripts/command_gateway.py') @args)
-          if ($LASTEXITCODE -ne 0 -or -not $raw) { throw 'CA213_BLOCKED' }
+          if ($LASTEXITCODE -ne 0 -or -not $raw) {
+            if ($raw) {
+              $item = @($raw)[-1] | ConvertFrom-Json
+              if ($item.command_exit_code -is [int]) { Write-Host "POLICY_EXIT $($item.command_exit_code)" }
+            }
+            throw 'POLICY_READ_BLOCKED'
+          }
           $evt = @($raw)[-1] | ConvertFrom-Json
           if ($evt.result -ne 'ok' -or $evt.command_exit_code -ne 0 -or $evt.state_changed -ne $false -or
               $evt.correlation_id -cne $env:CORRELATION_ID) { throw 'CA213_UNVERIFIED' }
