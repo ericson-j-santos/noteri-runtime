@@ -8,7 +8,7 @@ on:
         required: true
         default: preflight
         type: choice
-        options: [preflight, update, diagnose, validate213, identity213, ca213, issueca213]
+        options: [preflight, update, diagnose, validate213, identity213, ca213, public213]
       expected_workflow_sha:
         description: Exact Noteri workflow source commit
         required: true
@@ -38,15 +38,15 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  issueca213:
-    if: github.actor == 'ericson-j-santos' && github.triggering_actor == github.actor && github.run_attempt == 1 && inputs.mode == 'issueca213' && github.ref == 'refs/heads/repair/noteri42-far4025-rc3-13a41985' && github.repository == 'ericson-j-santos/noteri-runtime'
+  public213:
+    if: github.actor == 'ericson-j-santos' && github.triggering_actor == github.actor && github.run_attempt == 1 && inputs.mode == 'public213' && github.ref == 'refs/heads/repair/noteri42-far4025-rc3-13a41985' && github.repository == 'ericson-j-santos/noteri-runtime'
     runs-on: [self-hosted, Windows, X64, noteri, reqsys-dev]
     timeout-minutes: 15
     env:
       EXPECTED_WORKFLOW_SHA: ${{ inputs.expected_workflow_sha }}
       EXPECTED_RULES_SHA: ${{ inputs.expected_rules_sha }}
       MODE: ${{ inputs.mode }}
-      CORRELATION_ID: noteri-issueca213-${{ github.run_id }}-${{ github.run_attempt }}
+      CORRELATION_ID: noteri-public213-${{ github.run_id }}-${{ github.run_attempt }}
     steps:
       - name: Checkout exact Noteri source
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
@@ -61,7 +61,7 @@ jobs:
           ref: 8b1314b304b4a2f4ae1ea5d21da1f8b0225ac294
           path: _rules
           persist-credentials: false
-      - name: Launch governed Noteri CA session
+      - name: Launch governed read-only CA inventory
         id: session
         shell: powershell
         run: |
@@ -92,31 +92,7 @@ jobs:
           }
           "target=$($session.target_path)" | Add-Content $env:GITHUB_OUTPUT
           "session=$($session.session_id)" | Add-Content $env:GITHUB_OUTPUT
-      - name: Authorize exact owner Risk3 action for this run
-        shell: powershell
-        env:
-          TARGET_PATH: ${{ steps.session.outputs.target }}
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $setter = Join-Path $env:GITHUB_WORKSPACE '_rules/scripts/set_owner_risk3_action.py'
-          $authorization = "issue-42-private-ca213-$env:GITHUB_RUN_ID"
-          $argv = @('--action-id', 'noteri.validator213.ca.provision.dev', '--scope', 'repo://noteri-runtime/environment/dev', '--environment', 'dev', '--repo-root', $env:TARGET_PATH, '--expected-head', $env:GITHUB_SHA, '--script', 'scripts/noteri_private_ca213.py', '--arg=--confirm', '--arg=CREATE-PC24X7-CA213', '--expires-minutes', '10', '--authorization-ref', $authorization, '--confirm', 'AUTHORIZE-SPECIFIC-RISK3-ACTION')
-          $raw = & python3 -B $setter @argv
-          if ($LASTEXITCODE -ne 0 -or -not $raw) { throw 'RISK3_ACTION_AUTHORIZATION_BLOCKED' }
-          $receipt = @($raw)[-1] | ConvertFrom-Json
-          if ($receipt.status -ne 'authorized' -or $receipt.git_head -ne $env:GITHUB_SHA -or $receipt.broad_development_mode_changed -ne $false) { throw 'RISK3_ACTION_AUTHORIZATION_INVALID' }
-      - name: Provision only PC24x7 CA through owner Risk3 gateway
-        shell: powershell
-        env:
-          TARGET_PATH: ${{ steps.session.outputs.target }}
-          PYTHONDONTWRITEBYTECODE: "1"
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $gateway = Join-Path $env:GITHUB_WORKSPACE '_rules/scripts/owner_risk3_gateway.py'
-          $argv = @('--action-id', 'noteri.validator213.ca.provision.dev', '--scope', 'repo://noteri-runtime/environment/dev', '--cwd', $env:TARGET_PATH, '--timeout', '360', '--correlation-id', $env:CORRELATION_ID)
-          & python3 -B $gateway @argv
-          if ($LASTEXITCODE -ne 0) { throw 'CA213_RISK3_BLOCKED' }
-      - name: Verify protected CA through read-only gateway
+      - name: Check CA readiness through read-only gateway
         shell: powershell
         env:
           TARGET_PATH: ${{ steps.session.outputs.target }}
@@ -137,8 +113,11 @@ jobs:
           if ($evt.result -ne 'ok' -or $evt.command_exit_code -ne 0 -or $evt.state_changed -ne $false -or
               $evt.correlation_id -cne $env:CORRELATION_ID) { throw 'CA213_UNVERIFIED' }
           $answer = $evt.stdout | ConvertFrom-Json
-          if ($answer.protected -ne $true -or $answer.sha256 -cnotmatch '^[A-F0-9]{64}$') { throw 'CA213_INVALID' }
-          Write-Host "CA213 PROTECTED $($answer.sha256)"
+          if ($answer.protected -ne $true -or $answer.sha256 -cne '2BF9D853C1A076E0C7F279F3E1BB113C958054DBD12D0C85155BA8EEF83F4E3B') { throw 'CA213_PIN' }
+          $der = [Convert]::FromBase64String($answer.der)
+          $hash = [BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash($der)).Replace('-','')
+          if ($hash -cne $answer.sha256) { throw 'CA213_CONFLICT' }
+          Write-Host "PUBLIC213 $([Convert]::ToBase64String($der))"
 
   ca213:
     if: github.actor == 'ericson-j-santos' && github.triggering_actor == github.actor && github.run_attempt == 1 && inputs.mode == 'ca213' && github.ref == 'refs/heads/repair/noteri42-far4025-rc3-13a41985' && github.repository == 'ericson-j-santos/noteri-runtime'

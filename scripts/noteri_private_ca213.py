@@ -6,7 +6,6 @@ import sys
 
 from noteri_identity213 import read
 
-CONFIRM = "CREATE-PC24X7-CA213"
 PS = r"""
 $ErrorActionPreference = 'Stop'
 $WarningPreference = 'SilentlyContinue'
@@ -30,29 +29,7 @@ function FindAuthority {
 CheckRoots
 $found = @(FindAuthority)
 $created = $false
-if ($found.Count -eq 0 -and $create) {
-    if ([Security.Cryptography.CngKey]::Exists($name,$provider)) { exit 23 }
-    $params = @{
-        Type='Custom'
-        Subject=$subject
-        FriendlyName='PC24x7 Validator213 Private CA'
-        CertStoreLocation='Cert:\CurrentUser\My'
-        Provider=$provider.Provider
-        Container=$name
-        KeyAlgorithm='RSA'
-        KeyLength=3072
-        HashAlgorithm='SHA256'
-        KeyExportPolicy='NonExportable'
-        KeyProtection='ProtectHigh'
-        KeyUsage=@('CertSign','CRLSign')
-        TextExtension=@('2.5.29.19={critical}{text}ca=1&pathlength=0')
-        NotAfter=(Get-Date).AddYears(2)
-    }
-    $new = New-SelfSignedCertificate @params
-    $found = @(FindAuthority)
-    if ($found.Count -ne 1 -or $new.Thumbprint -ne $found[0].Thumbprint) { exit 24 }
-    $created = $true
-}
+if ($found.Count -eq 0) { exit 25 }
 CheckRoots
 if ($found.Count -ne 1) { exit 25 }
 $c = $found[0]
@@ -71,15 +48,14 @@ try {
         (([int]$rsa.Key.UIPolicy.ProtectionLevel -band 2) -ne 2)) { exit 27 }
 } finally { if ($rsa) { $rsa.Dispose() } }
 $hash = [BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash($c.RawData)).Replace('-','')
-@{sha256=$hash;created=$created;protected=$true} | ConvertTo-Json -Compress
+if ($hash -cne '2BF9D853C1A076E0C7F279F3E1BB113C958054DBD12D0C85155BA8EEF83F4E3B') { exit 31 }
+@{der=[Convert]::ToBase64String($c.RawData);sha256=$hash;created=$created;protected=$true} | ConvertTo-Json -Compress
 """
 
 
 def mode(args):
     if args == ["--inspect"]:
         return False
-    if args == ["--confirm", CONFIRM]:
-        return True
     raise ValueError()
 
 
@@ -98,7 +74,7 @@ def run(args):
     if (data["protected"] is not True or len(digest) != 64 or
             any(ch not in "0123456789ABCDEF" for ch in digest)):
         return 29
-    print(json.dumps({"protected": True, "sha256": digest}))
+    print(json.dumps({"protected": True, "sha256": digest, "der": data["der"]}))
     return 0
 
 
