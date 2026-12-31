@@ -6,7 +6,7 @@ on:
       scenario:
         type: choice
         default: runtime
-        options: [runtime, siiac-r2, siiac-r3, siiac-r4, siiac-r5]
+        options: [runtime, siiac-r2, siiac-r3, siiac-r4, siiac-r5, siiac-r51]
         description: Isolated test
 
 permissions:
@@ -157,4 +157,25 @@ jobs:
         shell: powershell
         run: |
           python -I -B scripts/r597.py verify
+          if ($LASTEXITCODE) { throw 'readback_failed' }
+
+  siiac-r51:
+    if: inputs.scenario == 'siiac-r51' && github.ref == 'refs/heads/feat/siiac-r2-noteri-97'
+    runs-on: [self-hosted, Windows, X64, noteri, reqsys-dev]
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: R5.1 adaptive SQL 3x1M
+        shell: powershell
+        run: |
+          if ($env:COMPUTERNAME -ne 'Noteri' -or (git rev-parse HEAD).Trim() -ne $env:GITHUB_SHA) { throw 'wrong_target' }
+          python -I -B scripts/r5197.py benchmark
+          if ($LASTEXITCODE) { throw 'lab_failed' }
+      - name: Separate SQL readback
+        shell: powershell
+        run: |
+          python -I -B scripts/r5197.py verify
           if ($LASTEXITCODE) { throw 'readback_failed' }
