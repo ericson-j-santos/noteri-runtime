@@ -9,7 +9,7 @@ import uuid
 REFERENCE = "6d4262aea732331bf36fbf224ec8002c19f21969462505468a05deb42d8fbea4"
 
 
-def compare(blob):
+def compare(blob,*,digest_only=False):
     if len(blob)<8 or int.from_bytes(blob[4:8],"little")!=len(blob)-8:
         raise ValueError()
     i=8
@@ -35,10 +35,11 @@ def compare(blob):
         digest=hashlib.sha256(("PC24X7-HOST-V1|"+str(value).upper()).encode()).hexdigest()
         if hashlib.sha256(("host-compare-213-v1|"+digest).encode()).hexdigest()==REFERENCE:
             return "SAME"
+    if digest_only:return hashlib.sha256(("PC24X7-HOST-V1|"+str(uuid.UUID(bytes_le=raw)).upper()).encode()).hexdigest()
     return "DISTINCT"
 
 
-def read():
+def read(*,digest_only=False):
     if sys.platform!="win32" or socket.gethostname().casefold()!="noteri":
         raise ValueError()
     get=ctypes.windll.kernel32.GetSystemFirmwareTable
@@ -49,7 +50,7 @@ def read():
     data=ctypes.create_string_buffer(size)
     if get(provider,0,data,size)!=size:
         raise ValueError()
-    return compare(data.raw)
+    return compare(data.raw,digest_only=digest_only)
 
 
 if __name__=="__main__":

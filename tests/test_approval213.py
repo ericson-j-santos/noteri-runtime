@@ -9,7 +9,7 @@ def test_approval(fault,monkeypatch):
     run=dict(id=17,repository=dict(full_name=n.REPO),head_sha=n.DESKTOP_SHA,head_branch="main",
              event="workflow_dispatch",status="in_progress",run_attempt=1,workflow_id=475136604,
              actor=owner,triggering_actor=owner)
-    req=dict(run_id="17",desktop="1"*64,machine="2"*64,session_id="validator213-4106da022f7d1ab598a506b0e61f7b1986a0eeb57cd97fb913e3c363ebbdca4d-"+"a"*32,correlation_id="desktop-213-17")
+    req=dict(run_id="17",desktop="1"*64,machine="2"*64,session_id="v213-4106da022f7d1ab598a506b0-"+"a"*32,correlation_id="desktop-213-17")
     trust=dict(desktop_commitment=digest(req["desktop"]),debian_commitment=digest(req["machine"]))
     monkeypatch.setattr(n,"TRANSPORT",dict(n.TRANSPORT,**trust))
     job=dict(run_id=17,name="validator213",status="in_progress",head_sha=n.DESKTOP_SHA,

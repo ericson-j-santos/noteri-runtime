@@ -257,7 +257,7 @@ jobs:
           $argv = @('--action-id', 'noteri.validator213.write213.dev', '--scope', 'repo://noteri-runtime/environment/dev', '--cwd', $env:TARGET_PATH, '--timeout', '570', '--correlation-id', $env:CORRELATION_ID)
           & python3 -B $gateway @argv
           if ($LASTEXITCODE -ne 0) { throw 'CREDENTIAL_RISK3_BLOCKED' }
-          Write-Host "POLICY213 owner_gate=verified debian_proof=verified write=pending"
+          Write-Host "POLICY213 owner_gate=verified debian_proof=verified ticket=sent"
       - name: Verify local policy and registry through read-only gateway
         if: success() || (failure() && inputs.mode == 'write213' && steps.session.outcome == 'success')
         shell: powershell

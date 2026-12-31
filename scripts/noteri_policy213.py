@@ -244,7 +244,7 @@ def main(create):
 
 
 
-DESKTOP_SHA="3e2a1b1e5617e7c407a5a3759d340fd9a25dbb99"
+DESKTOP_SHA="3034014aaa6026e1a0dfe68d248344369b724ae9"
 REPO="ericson-j-santos/desktop-pc24x7-runtime"
 
 def check_live213(rid,run,jobs):
@@ -269,7 +269,7 @@ def verify_request(request,run,jobs,trust,hardware):
     for k in ("session_id","correlation_id"):
         check(isinstance(request[k],str) and 1<=len(request[k])<=128 and request[k].isascii()
               and request[k].isprintable() and request[k].strip()==request[k],94)
-    prefix="validator213-4106da022f7d1ab598a506b0e61f7b1986a0eeb57cd97fb913e3c363ebbdca4d-"
+    prefix="v213-4106da022f7d1ab598a506b0-"
     suffix=request["session_id"][len(prefix):]
     check(request["session_id"].startswith(prefix) and len(suffix)==32 and all(c in "0123456789abcdef" for c in suffix)
           and request["correlation_id"]=="desktop-213-"+rid,106)
@@ -300,6 +300,7 @@ def approve_once(supervisor,stream,request,github_get,local_hardware,deadline):
                               old["validator213_954"],local_hardware())
     trust=validate()
     now=int(time.time())
+    check(deadline-now>=220,139)
     a=dict(operation=TRANSPORT["operation"],run_id=rid,workflow_sha=DESKTOP_SHA,issued=now,expires=min(now+240,deadline),
            session_id=request["session_id"],correlation_id=request["correlation_id"],write=True)
     check(now<a["expires"],99)
@@ -471,6 +472,73 @@ def verify_window213(nonce,body,get,verify):
     return hashlib.sha256(b"verified-only"+nonce+body).digest()
 
 
+class NoteriChannel213:
+    """Two bounded exchanges on the existing mutually authenticated CNG stream."""
+    def __init__(self,child,run_id):
+        self.child=child
+        self.run_id=run_id
+        self.phase=0
+
+    def _peer213(self,stream,expected):
+        check(stream is self and self.child.poll() is None and expected==TRANSPORT["desktop_tls_sha256"],127)
+
+    def _frame213(self,stream,message=None,timeout=10):
+        import base64
+        self._peer213(stream,TRANSPORT["desktop_tls_sha256"])
+        if message is None:
+            check(self.phase in (0,2),128)
+            raw=base64.b64decode(self.child.stdout.readline(22000).strip(),validate=True)
+            check(0<len(raw)<=16384,129)
+            body=json.loads(raw,object_pairs_hook=unique)
+            check(type(body) is dict and (self.phase or body.get("run_id")==self.run_id),130)
+            self.phase+=1
+            return body
+        check(self.phase in (1,3),131)
+        raw=canon(message)
+        check(0<len(raw)<=16384,132)
+        self.child.stdin.write(base64.b64encode(raw)+b"\n")
+        self.child.stdin.flush()
+        self.phase+=1
+
+    def windows_validator213_once(self,*,operation,session_id,correlation_id,policy_path,gateway,noteri_stream,signer):
+        from noteri_issuer213 import dec,ed,enc
+        check(noteri_stream is self and operation==TRANSPORT["operation"],133)
+        policy=gateway.load_policy(policy_path)
+        trust=policy["validator213_954"]
+        body=self._frame213(self)
+        check(set(body)=={"binding","operation","request","evidence","nonce"} and body["operation"]==operation,134)
+        challenge=body["binding"]["challenge"]
+        check(type(challenge)==str and len(challenge)==64 and bytes.fromhex(challenge).hex()==challenge,135)
+        binding=dict(host=TRANSPORT["host"],distribution="Debian",account="pc24x7-validator",
+            desktop=trust["desktop"],machine=trust["machine"],noteri=trust["noteri"],session_id=session_id,
+            correlation_id=correlation_id,script_sha256="f94dc1d01eefb96883d1bd051b24164bd51e28e01ff45f40121919544bb797c9",
+            challenge=challenge)
+        request=dict(binding,operation="HOST_BINDING_PROOF_ONLY",allow_start=False)
+        proof=dict(binding,running=True,channel_ready=True)
+        nonce=hashlib.sha256(canon(proof)).hexdigest()
+        signed=dict(request_sha256=hashlib.sha256(canon(request)).hexdigest(),result=proof)
+        check(canon(body["binding"])==canon(binding) and canon(body["request"])==canon(request)
+              and body["nonce"]==nonce and set(body["evidence"])=={"payload","signature"}
+              and canon(body["evidence"]["payload"])==canon(signed),136)
+        ed(dec(trust["guest_public_key"]),canon(signed),dec(body["evidence"]["signature"]))
+        approval=trust["approved_session"]
+        now=int(time.time())
+        check(approval["expires"]-now>=212 and gateway.load_policy(policy_path)==policy,137)
+        payload=dict(operation=operation,scope=[REPO,"b7b0f5e918fee545bb14a3e90df79dfd21927743",
+            TRANSPORT["host"],"ericson-j-santos/noteri-runtime","114ae704b3769588b173aa8fc677d07ca8d7031f",correlation_id],
+            route="73c38463c3c6ab1a4411b21f683f93006f86da39",agent="d23240cbd12265ddb41473ab1ee849829f6d20fe",
+            session_id=session_id,account=binding["account"],script_sha256=binding["script_sha256"],
+            origin="Noteri",isolated=True,running=True,channel_ready=True,write=True,desktop=trust["desktop"],
+            noteri=trust["noteri"],machine=trust["machine"],guest_host=trust["desktop"],nonce=nonce,
+            issued=now,expires=approval["expires"])
+        marker=hashlib.sha256(canon([operation,session_id])).hexdigest()
+        path=gateway.secure_state_path(policy,"validator213","issued-"+marker+".json",create_parent=True)
+        gateway.write_state_text(policy,path,json.dumps({"nonce":nonce}),exclusive=True)
+        signature=signer.sign(canon(payload))
+        check(gateway.load_policy(policy_path)==policy and approval["expires"]-time.time()>=210,138)
+        self._frame213(self,message=dict(payload=payload,signature=enc(signature)))
+
+
 def pair_server213(script,args,window):
     import secrets,base64,subprocess,threading
     from noteri_issuer213 import ed,dec
@@ -484,6 +552,20 @@ def pair_server213(script,args,window):
         Write(Convert.ToBase64String(m));
         var ack=Convert.FromBase64String(Console.ReadLine());
         Require(ack.Length==32);tls.Write(ack,0,32);tls.Flush();
+        tls.ReadTimeout=85000;tls.WriteTimeout=10000;
+        for(int turn=0;turn<2;turn++){
+          byte[] head=new byte[4];
+          for(int i=0;i<4;){int k=tls.Read(head,i,4-i);Require(k>0);i+=k;}
+          int len=IPAddress.NetworkToHostOrder(BitConverter.ToInt32(head,0));
+          Require(len>0 && len<=16384);
+          byte[] data=new byte[len];
+          for(int i=0;i<len;){int k=tls.Read(data,i,len-i);Require(k>0);i+=k;}
+          Write(Convert.ToBase64String(data));
+          byte[] answer=Convert.FromBase64String(Console.ReadLine());
+          Require(answer.Length>0 && answer.Length<=16384);
+          head=BitConverter.GetBytes(IPAddress.HostToNetworkOrder(answer.Length));
+          tls.Write(head,0,4);tls.Write(answer,0,answer.Length);tls.Flush();
+        }
 """+script[end:]
     nonce=secrets.token_bytes(32)
     with subprocess.Popen([r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe","-NoProfile","-NonInteractive",
@@ -502,7 +584,11 @@ def pair_server213(script,args,window):
             check(time.time()<window["expires"] and readiness(preflight().parent)["github"]=="absent",125)
             child.stdin.write(base64.b64encode(proof)+b"\n")
             child.stdin.flush()
-            check(child.wait(timeout=8)==0,126)
+            import command_gateway as gateway,owner_risk3_gateway as risk
+            from noteri_identity213 import read as hardware
+            conn=NoteriChannel213(child,str(int.from_bytes(base64.b64decode(data)[:8],"big")))
+            serve_approved_213(conn,conn,risk,lambda:hardware(digest_only=True),gateway)
+            check(conn.phase==4 and child.wait(timeout=8)==0,126)
         finally:
             timer.cancel()
             if child.poll() is None:child.kill()
