@@ -75,6 +75,13 @@ $t=$s.GetFolder('\Automation').GetTask('ReqSysNoteriControlPlaneWatchdog')
     adapter=ReadOnlyTask(work)
     print("ARCHIVE213 admin="+str(adapter.launcher.is_admin()),flush=True)
     snap=adapter.inspect()
+    import ctypes,xml.etree.ElementTree as ET
+    sid=ctypes.c_ulong()
+    if not ctypes.windll.kernel32.ProcessIdToSessionId(os.getpid(),ctypes.byref(sid)): raise SystemExit(55)
+    console=ctypes.windll.kernel32.WTSGetActiveConsoleSessionId()
+    exe=Path(ET.fromstring(snap.task_xml.decode()).findtext(".//{*}Exec/{*}Command"))
+    print("ARCHIVE213 interactive="+str(sid.value>0 and sid.value==console)+" session0="+str(not sid.value)+" task_python="+str(exe.is_file())+" same_python="+str(exe==Path(sys.executable)),flush=True)
+    print("ARCHIVE213 digest="+snap.release_digest,flush=True)
     same=snap.release_digest==watchdog._hash(adapter.source.read_bytes())
     print("ARCHIVE213 supervisor="+snap.source_sha+" matches="+str(same),flush=True)
 
