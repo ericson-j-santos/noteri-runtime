@@ -82,23 +82,68 @@ def preflight():
     return folder
 
 
+def crypto():
+    # Use only the OpenSSL 3 module already loaded by CPython's ssl extension.
+    import ssl
+    check(ssl.OPENSSL_VERSION_INFO[0]==3,61)
+    kernel=ct.WinDLL("kernel32.dll",winmode=0x800)
+    lookup=kernel.GetModuleHandleW
+    lookup.restype=ct.c_void_p
+    lookup.argtypes=[ct.c_wchar_p]
+    handle=lookup("libcrypto-3.dll") or lookup("libcrypto-3-x64.dll")
+    check(handle,62)
+    return ct.CDLL(None,handle=handle)
+
+
+def ed(raw,message=None,signature=None):
+    lib=crypto()
+    P,N,I,S=ct.c_void_p,ct.c_size_t,ct.c_int,ct.c_char_p
+    def fn(name,ret,*args):
+        f=getattr(lib,"EVP_"+name)
+        f.restype=ret
+        f.argtypes=args
+        return f
+    check(len(raw)==32)
+    verify=signature is not None
+    kind="public" if verify else "private"
+    key=fn("PKEY_new_raw_"+kind+"_key_ex",P,P,S,S,S,N)(None,b"ED25519",None,raw,32)
+    check(key,63)
+    ctx=None
+    try:
+        size=N(64)
+        out=ct.create_string_buffer(64)
+        if message is None:
+            check(not verify and fn("PKEY_get_raw_public_key",I,P,P,P)(key,out,ct.byref(size))==1 and size.value==32)
+            return out[:32]
+        ctx=fn("MD_CTX_new",P)()
+        mode="DigestVerify" if verify else "DigestSign"
+        check(ctx and fn(mode+"Init",I,P,P,P,P,P)(ctx,None,None,None,key)==1,64)
+        if verify:
+            check(len(signature)==64 and fn(mode,I,P,S,N,S,N)(ctx,signature,64,message,len(message))==1,65)
+            return
+        check(fn(mode,I,P,P,P,S,N)(ctx,out,ct.byref(size),message,len(message))==1 and size.value==64,66)
+        return out.raw
+    finally:
+        if ctx:
+            fn("MD_CTX_free",None,P)(ctx)
+        fn("PKEY_free",None,P)(key)
+
+
 def wrapping_key(create):
-    from cryptography.hazmat.primitives.asymmetric import rsa
     prefix="$create=$true\n" if create else "$create=$false\n"
     result=subprocess.run([SHELL,"-NoProfile","-Command",prefix+KEY],
                           capture_output=True,timeout=480 if create else 15)
     check(result.returncode==0,result.returncode if result.returncode in (41,42,43,44) else 49)
     modulus=dec(result.stdout.strip())
     check(len(modulus)==384)
-    return rsa.RSAPublicNumbers(65537,int.from_bytes(modulus,"big")).public_key(),hashlib.sha256(modulus).hexdigest()
+    return modulus,hashlib.sha256(modulus).hexdigest()
 
 
-def unwrap(blob):
+def envelope_op(blob, message=None):
     # Decrypt only in this process. No application secret in arguments, pipes, files or logs.
-    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
     class OAEP(ct.Structure):
         _fields_=[("alg",ct.c_wchar_p),("label",ct.c_void_p),("size",ct.c_uint32)]
-    check(len(blob)==384)
+    check(len(blob)==(32 if message is None else 384))
     api=ct.WinDLL("ncrypt.dll",winmode=0x800)
     provider=ct.c_void_p()
     key=ct.c_void_p()
@@ -108,9 +153,12 @@ def unwrap(blob):
     try:
         check(api.NCryptOpenStorageProvider(ct.byref(provider),"Microsoft Software Key Storage Provider",0)==0,51)
         check(api.NCryptOpenKey(provider,ct.byref(key),NAME,0,0)==0,52)
+        if message is None:
+            check(api.NCryptEncrypt(key,blob,len(blob),ct.byref(pad),out,len(out),ct.byref(size),4)==0 and size.value==384,67)
+            return out.raw
         check(api.NCryptDecrypt(key,blob,len(blob),ct.byref(pad),out,len(out),ct.byref(size),4)==0,53)
         check(size.value==32)
-        return Ed25519PrivateKey.from_private_bytes(out[:32])
+        return ed(out[:32],message)
     finally:
         ct.memset(out,0,len(out))
         if key.value:
@@ -120,7 +168,6 @@ def unwrap(blob):
 
 
 def prove(record, signer=None):
-    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
     obj=record["identity"]
     check(set(obj)=={"key","transport","nonce","origin","operation","write","wrapper","envelope_hash"})
     check(obj["origin"]=="Noteri" and obj["transport"]==PIN and obj["write"] is False
@@ -128,14 +175,12 @@ def prove(record, signer=None):
           and len(dec(obj["nonce"]))==32 and hashlib.sha256(dec(record["envelope"])).hexdigest()==obj["envelope_hash"])
     message=DOMAIN+canon(obj)
     if signer is not None:
-        record["signature"]=enc(signer.sign(message))
-    Ed25519PublicKey.from_public_bytes(dec(obj["key"])).verify(dec(record["signature"]),message)
+        record["signature"]=enc(envelope_op(signer,message))
+    ed(dec(obj["key"]),message,dec(record["signature"]))
     return {"identity":obj,"signature":record["signature"]}
 
 
 def provision(create):
-    from cryptography.hazmat.primitives import serialization as ser,hashes
-    from cryptography.hazmat.primitives.asymmetric import padding,ed25519
     folder=preflight()
     path=folder/"issuer213.json"
     fresh=not os.path.lexists(path)
@@ -143,17 +188,17 @@ def provision(create):
         check(create,54)
         audit=readiness(folder.parent)
         check(audit["github"]=="absent" and not audit["issuer"] and not audit["session"],55)
+    crypto()
     public,wrapper=wrapping_key(fresh)
     if fresh:
         seed=secrets.token_bytes(32)
-        key=ed25519.Ed25519PrivateKey.from_private_bytes(seed)
-        raw=key.public_key().public_bytes(ser.Encoding.Raw,ser.PublicFormat.Raw)
-        envelope=public.encrypt(seed,padding.OAEP(mgf=padding.MGF1(hashes.SHA256()),algorithm=hashes.SHA256(),label=None))
-        del key,seed
+        raw=ed(seed)
+        envelope=envelope_op(seed)
+        del seed
         record=dict(envelope=enc(envelope),identity=dict(key=enc(raw),transport=PIN,nonce=enc(secrets.token_bytes(32)),
                     origin="Noteri",operation="IDENTITY_PROOF_ONLY",write=False,wrapper=wrapper,
                     envelope_hash=hashlib.sha256(envelope).hexdigest()))
-        prove(record,unwrap(envelope))
+        prove(record,envelope)
         with tempfile.NamedTemporaryFile(dir=folder,delete=False) as fp:
             fp.write(canon(record))
             fp.flush()
