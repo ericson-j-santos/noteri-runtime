@@ -42,6 +42,24 @@ def install(path,old,new,exists):
         if os.path.exists(f.name):
             os.unlink(f.name)
 
+def route_flags(folder):
+    # Only report presence of configured fields. Never disclose host paths or addresses.
+    keys=("noteri_endpoint","guest_endpoint","agent_root","desktop_root","approved_session")
+    present=set()
+    def visit(obj):
+        if isinstance(obj,dict):
+            present.update(k for k in keys if obj.get(k))
+            for v in obj.values(): visit(v)
+        elif isinstance(obj,list):
+            for v in obj: visit(v)
+    for directory in (folder.parent,folder):
+        for f in directory.glob("*.json"):
+            if directory==folder.parent and f.name!="policy.json" and "213" not in f.name: continue
+            if f.name=="issuer213.json" or not f.is_file() or f.resolve()!=f or f.stat().st_size>524288: continue
+            visit(json.loads(f.read_bytes()))
+    return "".join("1" if k in present else "0" for k in keys)
+
+
 def main(create):
     folder=preflight()
     path=folder.parent/"policy.json"
@@ -62,7 +80,71 @@ def main(create):
     check(read(path)==new,84)
     audit=readiness(folder.parent)
     check(audit["policy"] and audit["issuer"] and not audit["session"],85)
-    print(json.dumps(dict(audit=audit,pin=PIN)))
+    print(json.dumps(dict(audit=audit,pin=PIN,routes=route_flags(folder))))
+
+
+
+DESKTOP_SHA="7fc2f8fc917e051e4808bbcec401c5098a3d73b7"
+REPO="ericson-j-santos/desktop-pc24x7-runtime"
+
+def verify_request(request,run,jobs,trust,hardware):
+    rid=request["run_id"]
+    check(set(request)=={"run_id","desktop","machine","session_id","correlation_id"} and
+          isinstance(rid,str) and rid.isascii() and rid.isdecimal() and str(run["id"])==rid,90)
+    check(run["repository"]["full_name"]==REPO and run["head_sha"]==DESKTOP_SHA
+          and run["head_branch"]=="main" and run["event"]=="workflow_dispatch"
+          and run["status"]=="in_progress" and run["run_attempt"]==1 and run["workflow_id"]==475136604
+          and run["actor"]["login"]==run["triggering_actor"]["login"]=="ericson-j-santos",91)
+    matches=[j for j in jobs["jobs"] if j["name"]=="validator213"]
+    check(len(matches)==1 and jobs["total_count"]==len(jobs["jobs"]),92)
+    j=matches[0]
+    check(j["status"]=="in_progress" and j["run_id"]==run["id"] and j["head_sha"]==DESKTOP_SHA
+          and j["runner_name"]=="DESKTOP-PDQK954-runtime" and "self-hosted" in j["labels"]
+          and any(s["name"]==TRANSPORT["operation"] and s["status"]=="in_progress" for s in j["steps"]),93)
+    for k in ("session_id","correlation_id"):
+        check(isinstance(request[k],str) and 1<=len(request[k])<=128 and request[k].isascii()
+              and request[k].isprintable() and request[k].strip()==request[k],94)
+    for k,pin in (("desktop","desktop_commitment"),("machine","debian_commitment")):
+        check(hashlib.sha256(("host-compare-213-v1|"+request[k]).encode()).hexdigest()==TRANSPORT[pin],95)
+    check(len({hardware,request["desktop"],request["machine"]})==3 and len(bytes.fromhex(hardware))==32,96)
+    return dict(trust,desktop=request["desktop"],machine=request["machine"],noteri=hardware)
+
+
+def approve_once(supervisor,stream,request,github_get,local_hardware):
+    """Called only by the owner gateway on its authenticated 954 channel. No CLI grant."""
+    import time
+    from noteri_issuer213 import envelope_op,dec,enc,ed
+    folder=preflight()
+    path=folder.parent/"policy.json"
+    old=read(path)
+    record=load(folder/"issuer213.json")
+    proof=prove(record)
+    check(bind(old,proof)==old and wrapping_key(False)[1]==proof["identity"]["wrapper"],97)
+    supervisor._peer213(stream,TRANSPORT["desktop_tls_sha256"])
+    rid=request["run_id"]
+    check(type(rid) is str and rid.isascii() and rid.isdecimal() and len(rid)<=20,90)
+    url="repos/"+REPO+"/actions/runs/"+rid
+    def validate():
+        check(read(path)==old and readiness(folder.parent)["github"]=="absent",98)
+        return verify_request(request,github_get(url),github_get(url+"/attempts/1/jobs?per_page=100"),
+                              old["validator213_954"],local_hardware())
+    trust=validate()
+    now=int(time.time())
+    a=dict(operation=TRANSPORT["operation"],run_id=rid,workflow_sha=DESKTOP_SHA,issued=now,expires=now+240,
+           session_id=request["session_id"],correlation_id=request["correlation_id"],write=True)
+    binding={k:trust[k] for k in ("host","desktop","machine","noteri","desktop_tls_sha256",
+             "guest_tls_sha256","noteri_tls_sha256","guest_public_key","public_key")}
+    raw=b"PC24x7/213/session/v1\0"+canon(dict(repository=REPO,attempt=1,issuer="Noteri",binding=binding,approval=a))
+    with (folder/("decision-"+rid+".sha256")).open("x",encoding="ascii") as f:
+        f.write(hashlib.sha256(raw).hexdigest())
+        f.flush()
+        os.fsync(f.fileno())
+    sig=envelope_op(dec(record["envelope"]),raw)
+    ed(dec(trust["public_key"]),raw,sig)
+    check(validate()==trust and now<=time.time()<a["expires"],99)
+    supervisor._peer213(stream,TRANSPORT["desktop_tls_sha256"])
+    supervisor._frame213(stream,message=dict(a,signature=enc(sig)))
+
 
 if __name__=="__main__":
     try:
