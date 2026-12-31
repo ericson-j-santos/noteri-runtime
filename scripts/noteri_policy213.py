@@ -112,7 +112,7 @@ def link_probe(folder,create,window=None):
                   peer=pair[1],role="server" if server else "client",route=status)
     if create or window is not None:
         if server:
-            if folder!=preflight() or readiness(folder.parent)["github"]!="absent":raise SystemExit(112)
+            if folder!=preflight() or (not target213(readiness(folder.parent)) if window is not None else readiness(folder.parent)["github"]!="absent"):raise SystemExit(112)
             cert=(folder.parent/"validator213-noteri-server-v1.cer").read_bytes()
         else:
             p.verify_issuer(folder,None)
@@ -244,7 +244,7 @@ def main(create):
 
 
 
-DESKTOP_SHA="66c99a2c7ed826e8f50958be31a7378c7741ab07"
+DESKTOP_SHA="05bcf0ac679abcc50df24095c321a8a58659824d"
 REPO="ericson-j-santos/desktop-pc24x7-runtime"
 
 def check_live213(rid,run,jobs):
@@ -269,7 +269,7 @@ def verify_request(request,run,jobs,trust,hardware):
     for k in ("session_id","correlation_id"):
         check(isinstance(request[k],str) and 1<=len(request[k])<=128 and request[k].isascii()
               and request[k].isprintable() and request[k].strip()==request[k],94)
-    prefix="v213-4106da022f7d1ab598a506b0-"
+    prefix=("r022-" if request["session_id"].startswith("r022-") else "v213-")+"4106da022f7d1ab598a506b0-"
     suffix=request["session_id"][len(prefix):]
     check(request["session_id"].startswith(prefix) and len(suffix)==32 and all(c in "0123456789abcdef" for c in suffix)
           and request["correlation_id"]=="desktop-213-"+rid,106)
@@ -277,6 +277,12 @@ def verify_request(request,run,jobs,trust,hardware):
         check(hashlib.sha256(("host-compare-213-v1|"+request[k]).encode()).hexdigest()==TRANSPORT[pin],95)
     check(len({hardware,request["desktop"],request["machine"]})==3 and len(bytes.fromhex(hardware))==32,96)
     return dict(trust,desktop=request["desktop"],machine=request["machine"],noteri=hardware)
+
+
+def target213(audit,request=None):
+    present=audit["github"]=="offline" and audit.get("validator_id")==22
+    if request is None:return audit["github"]=="absent" or present
+    return present if request["session_id"].startswith("r022-") else audit["github"]=="absent"
 
 
 def approve_once(supervisor,stream,request,github_get,local_hardware,deadline):
@@ -302,7 +308,7 @@ def approve_once(supervisor,stream,request,github_get,local_hardware,deadline):
             run=pool.submit(github_get,url)
             jobs=pool.submit(github_get,url+"/attempts/1/jobs?per_page=100")
             check(status.result()=="supported",105)
-            check(read(path)==old and audit.result()["github"]=="absent",98)
+            check(read(path)==old and target213(audit.result(),request),98)
             return verify_request(request,run.result(),jobs.result(),old["validator213_954"],local_hardware())
     trust=validate()
     now=int(time.time())
@@ -462,7 +468,7 @@ def governed_owner213(gateway,risk):
     owner=dict(operation=TRANSPORT["operation"],session_id=sid,correlation_id=e["CORRELATION_ID"],
                run_id=rid,workflow_sha=sha,issued=now,expires=expires)
     enforce_owner_213(gateway,policy,owner)
-    check(bind(policy,prove(load(folder/"issuer213.json")))==policy and readiness(folder.parent)["github"]=="absent",115)
+    check(bind(policy,prove(load(folder/"issuer213.json")))==policy and target213(readiness(folder.parent)),115)
     check(time.time()<expires,116)
     return dict(owner,write=True)
 
@@ -587,7 +593,7 @@ def pair_server213(script,args,window):
             check(bool(data),120)
             proof=verify_window213(nonce,base64.b64decode(data,validate=True),access213(False,reader=True),
                 lambda msg,sig:ed(dec(TRANSPORT["guest_public_key"]),msg,sig))
-            check(time.time()<window["expires"] and readiness(preflight().parent)["github"]=="absent",125)
+            check(time.time()<window["expires"] and target213(readiness(preflight().parent)),125)
             child.stdin.write(base64.b64encode(proof)+b"\n")
             child.stdin.flush()
             import command_gateway as gateway,owner_risk3_gateway as risk

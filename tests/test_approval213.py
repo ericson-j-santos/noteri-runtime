@@ -144,3 +144,9 @@ def test_paired_transport(fault):
     else:
         with pytest.raises(SystemExit):exchange()
         assert not proc.stdin.getvalue()
+
+@pytest.mark.parametrize("state,rid,ok",[("offline",22,True),("online",22,False),("offline",21,False),("absent",None,False)])
+def test_resume_only(state,rid,ok):
+    audit=dict(github=state,validator_id=rid)
+    assert n.target213(audit,dict(session_id="r022-test")) is ok
+    assert n.target213(audit,dict(session_id="v213-test")) is (state=="absent")

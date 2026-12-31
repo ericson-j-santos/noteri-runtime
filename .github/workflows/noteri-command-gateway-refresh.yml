@@ -295,6 +295,7 @@ jobs:
           Write-Host "VERSION213 $($answer.version)"
           Write-Host "ACCESS213 $($answer.access)"
           Write-Host "PEER213 $($answer.peer)"
+          if ($answer.audit.validator_id -eq 22) { Write-Host "POLICY213 validator_id=22" }
           Write-Host "POLICY213 state=$($answer.state) github=$($answer.audit.github) session=$($answer.audit.session)"
           if ($answer.state -cne 'ok' -or $answer.audit.policy -ne $true -or $answer.audit.issuer -ne $true -or $answer.audit.session -ne $false) { throw 'POLICY_INVALID' }
 

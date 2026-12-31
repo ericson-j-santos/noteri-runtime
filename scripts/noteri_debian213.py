@@ -143,7 +143,13 @@ def readiness(root):
         if (len(matches)==1 and matches[0].get("name")=="Noteri-linux-validate213"
                 and matches[0].get("os","").casefold()=="linux" and matches[0].get("id")!=21
                 and any(q.get("name")=="far4025-independent-validator" for q in matches[0]["labels"])):
-            result["github"]="online" if matches[0].get("status")=="online" else "offline"
+            item=matches[0]
+            labels={x["name"].casefold() for x in item["labels"]}
+            if ({"self-hosted","linux","x64","far4025-independent-validator"}<=labels
+                    and item.get("status") in ("online","offline") and type(item.get("id")) is int
+                    and (item["status"]=="online" or item.get("busy") is False)):
+                result["github"]=item["status"]
+                result["validator_id"]=item["id"]
     except Exception:
         pass
     return result
@@ -209,3 +215,4 @@ if __name__ == "__main__":
         sys.exit(56)
     except Exception:
         sys.exit(30)
+
