@@ -216,96 +216,28 @@ jobs:
           $ErrorActionPreference='Stop'
           if ($env:COMPUTERNAME -ne 'Noteri') { throw 'wrong_target' }
           @'
-          import pyodbc, socket, re, json
-          host='DESKTOP-PDQK954'
-          try: resolved=bool(socket.getaddrinfo(host,None))
-          except OSError: resolved=False
-          c=pyodbc.connect('DRIVER={ODBC Driver 18 for SQL Server};SERVER=lpc:.;DATABASE=SIIAC_Lab_Dest;Trusted_Connection=yes;Encrypt=yes;TrustServerCertificate=yes',timeout=8,autocommit=True)
-          c.timeout=15
-          rows=c.execute("SELECT name,data_source,is_data_access_enabled FROM sys.servers WHERE is_linked=1 AND provider='MSOLEDBSQL'").fetchall()
-          checks=c.execute("SELECT COUNT(*) FROM sys.procedures WHERE name LIKE 'SIIAC2_exec_carga_lote_R5297[_]%'").fetchone()[0]
-          links=[x for x in rows if re.split(r'[.,\\\\]',str(x[1]).upper().removeprefix('TCP:'))[0]==host and x[2]]
-          print('HOM97',json.dumps(dict(host_resolved=resolved,links=len(rows),named_954=len(links),r52=checks)))
-          if len(links)==1 and checks==3:
-              link='['+links[0][0].replace(']',']]')+']'
-              try:
-                  a=c.execute('SELECT name FROM '+link+'.master.sys.servers WHERE server_id=0').fetchone()
-                  remote=bool(a and a[0].upper().split(chr(92))[0]==host)
-                  print('HOM97 remote_identity',remote)
-                  if remote:
-                      print('HOM97 lab_ready',c.execute("SELECT COUNT(*) FROM "+link+".master.sys.databases WHERE name='SIIAC_Lab_RO'").fetchone()[0])
-              except pyodbc.Error as e: print('HOM97 refused',str(e.args[0])[:5])
+          import time,sys,json,hashlib,os,re,subprocess,threading
+          from collections import Counter
+          def require(ok,code):
+              if not ok: raise RuntimeError(code)
+          def connect():
+              require(os.getenv('COMPUTERNAME','').lower()=='noteri' and os.getenv('GITHUB_REPOSITORY')=='ericson-j-santos/noteri-runtime','host')
+              import pyodbc
+              pyodbc.pooling=False
+              db=pyodbc.connect('DRIVER={ODBC Driver 18 for SQL Server};SERVER=lpc:.;DATABASE=SIIAC_Lab_Dest;Trusted_Connection=yes;Encrypt=yes;TrustServerCertificate=yes;APP=SIIAC_R497',autocommit=True,timeout=15)
+              db.timeout=150
+              return db
+          
+          def sample(c):
+              return list(map(int,c.execute('SELECT physical_memory_in_use_kb*CAST(1024 AS bigint),used_log_space_in_bytes,(SELECT SUM(CAST(size AS bigint))*8192 FROM sys.database_files WHERE type=1) FROM sys.dm_os_process_memory CROSS JOIN sys.dm_db_log_space_usage').fetchone()))
+          
+          TAG='RX97'
+          PROOFS=[["p1",1010000,"179caf3800ad0f631f63d6cc9c04dd539e2e18f44061efa8c3a927b1406f5507"],["p2",1000000,"267ab05bae9ced241d1643bd86161c5f21112c02c7e9da322cd42f2fe24d21db"],["c",656250,"a04d7507c590dc329a82a2de8ee51d38bb6be7463116d660581e2c98ca148155"],["m",1500000,"41bb7c1ce929cc3b45c1529fa28c74a81662830121972b9ae7901f56f0c7182e"],["a",200000,"2547bafbb0354c5a8fc2529365393722b1cb6a4f8947ab865122cd6b19d7e4e6"]]
+          def emit(**kw):print('HOM97',json.dumps(kw),flush=True)
+          
+          c=connect()
+          v=c.execute("SELECT COUNT(*) FROM sys.servers WHERE name='R52_954' AND is_rpc_out_enabled=1 AND provider_string LIKE '%Encrypt=Strict;ServerCertificate=%'").fetchval()
+          require(v==1,'link')
+          emit(link=v,keys=c.execute("EXEC ('SELECT COUNT_BIG(*) FROM dbo.R97Source') AT R52_954").fetchval(),space=c.execute("SELECT MIN(available_bytes)/1048576 FROM sys.database_files f CROSS APPLY sys.dm_os_volume_stats(DB_ID(),f.file_id)").fetchval(),existing=c.execute("SELECT COUNT(*) FROM sys.objects WHERE name LIKE 'R6097[_]%'").fetchval())
           '@ | python -I -B -
-          if ($LASTEXITCODE) { throw 'probe_failed' }
-
-  siiac-hom-data:
-    if: inputs.scenario == 'siiac-hom-data' && github.ref == 'refs/heads/feat/siiac-r2-noteri-97'
-    runs-on: [self-hosted, Windows, X64, noteri, reqsys-dev]
-    timeout-minutes: 55
-    env:
-      FIXTURE: ${{ inputs.fixture }}
-    steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
-        with:
-          ref: ${{ github.sha }}
-          persist-credentials: false
-      - name: R5.2 paired fixture from 954
-        shell: powershell
-        run: |
-          if ($env:COMPUTERNAME -ne 'Noteri' -or (git rev-parse HEAD).Trim() -ne $env:GITHUB_SHA) { throw 'wrong_target' }
-          python -I -B scripts/rh97.py benchmark
-          if ($LASTEXITCODE) { throw 'lab_failed' }
-      - name: Separate SQL readback
-        shell: powershell
-        run: |
-          python -I -B scripts/rh97.py verify
-          if ($LASTEXITCODE) { throw 'readback_failed' }
-
-
-  siiac-hom-five:
-    if: inputs.scenario == 'siiac-hom-five' && github.ref == 'refs/heads/feat/siiac-r2-noteri-97'
-    runs-on: [self-hosted, Windows, X64, noteri, reqsys-dev]
-    timeout-minutes: 55
-    env:
-      FIXTURE: ${{ inputs.fixture }}
-    steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
-        with:
-          ref: ${{ github.sha }}
-          persist-credentials: false
-      - name: R5.2 five projections from 954
-        shell: powershell
-        run: |
-          if ($env:COMPUTERNAME -ne 'Noteri' -or (git rev-parse HEAD).Trim() -ne $env:GITHUB_SHA) { throw 'wrong_target' }
-          python -I -B scripts/rd97.py benchmark
-          if ($LASTEXITCODE) { throw 'lab_failed' }
-      - name: Separate SQL readback
-        shell: powershell
-        run: |
-          python -I -B scripts/rd97.py verify
-          if ($LASTEXITCODE) { throw 'readback_failed' }
-
-
-  siiac-log:
-    if: inputs.scenario == 'siiac-log' && github.ref == 'refs/heads/feat/siiac-r2-noteri-97'
-    runs-on: [self-hosted, Windows, X64, noteri, reqsys-dev]
-    timeout-minutes: 55
-    env:
-      FIXTURE: ${{ inputs.fixture }}
-    steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
-        with:
-          ref: ${{ github.sha }}
-          persist-credentials: false
-      - name: R5.2 log guard from 954
-        shell: powershell
-        run: |
-          if ($env:COMPUTERNAME -ne 'Noteri' -or (git rev-parse HEAD).Trim() -ne $env:GITHUB_SHA) { throw 'wrong_target' }
-          python -I -B scripts/rl97.py benchmark
-          if ($LASTEXITCODE) { throw 'lab_failed' }
-      - name: Separate SQL readback
-        shell: powershell
-        run: |
-          python -I -B scripts/rl97.py verify
-          if ($LASTEXITCODE) { throw 'readback_failed' }
-
+          if($LASTEXITCODE){throw 'lab_failed'}
