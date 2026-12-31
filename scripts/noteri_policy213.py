@@ -52,7 +52,12 @@ def private_peer(local,remote):
             {"SYSTEMROOT","WINDIR","LOCALAPPDATA","USERPROFILE","PROGRAMDATA"}})
         if proc.returncode:return "unavailable",None
         data=json.loads(proc.stdout)
-        own=data["Self"]
+        if not isinstance(data,dict):return "unverified",None
+        own=data.get("Self")
+        if not isinstance(own,dict):return "inactive",None
+        if data.get("BackendState")!="Running":return "inactive",None
+        if data.get("Peer") is None:return "missing",None
+        if not isinstance(data["Peer"],dict):return "unverified",None
         if data["BackendState"]!="Running" or own["HostName"].casefold()!=local.casefold():return "inactive",None
         peers=[v for v in data["Peer"].values() if v["HostName"].casefold()==remote.casefold()]
         if len(peers)!=1:return "missing" if not peers else "ambiguous",None
@@ -64,7 +69,7 @@ def private_peer(local,remote):
             return str(addr)
         pair=(v4(own),v4(peer))
         if pair[0]!=pair[1]:return "available",pair
-    except (ValueError,KeyError,TypeError,OSError,subprocess.TimeoutExpired):
+    except (ValueError,KeyError,TypeError,OSError,AttributeError,subprocess.TimeoutExpired):
         pass
     return "unverified",None
 
@@ -107,7 +112,7 @@ def main(create):
     check(read(path)==new,84)
     audit=readiness(folder.parent)
     check(audit["policy"] and audit["issuer"] and not audit["session"],85)
-    print(json.dumps(dict(audit=audit,pin=PIN,routes=route_flags(folder),peer=private_peer("Noteri",TRANSPORT["host"])[0])))
+    print(json.dumps(dict(audit=audit,pin=PIN,routes=route_flags(folder))))
 
 
 
