@@ -48,6 +48,7 @@ if($t.State -ne 4 -or $all.Count -ne 1 -or $t.Definition.Actions.Count -ne 1 -or
 if($a.Arguments -ine $env:EXPECTED_ARGS -or $a.Path -notmatch '\\python(w)?\.exe$'){exit 42}
 foreach($inst in $all){
  $inst.Refresh()
+ if($t.LastRunTime.ToUniversalTime().Ticks -lt [long]$env:INSTALLED_TICKS){exit 44}
  $engine=[int]$inst.EnginePID
  $guid=([guid]$inst.InstanceGuid).ToString('N')
  "engine=$engine instance=$guid"
@@ -56,7 +57,7 @@ foreach($inst in $all){
  @($engine,$guid,$true) | ConvertTo-Json -Compress
 }
 """
-    result = subprocess.run([str(ps),"-NoProfile","-NonInteractive","-Command",query],env=dict(os.environ,EXPECTED_ARGS=subprocess.list2cmdline([str(script),"watch","--runner-home",meta["runner_home"]])),capture_output=True,timeout=20)
+    result = subprocess.run([str(ps),"-NoProfile","-NonInteractive","-Command",query],env=dict(os.environ,INSTALLED_TICKS=str(621355968000000000+int(dt.datetime.fromisoformat(meta['installed_at']).timestamp())*10000000),EXPECTED_ARGS=subprocess.list2cmdline([str(script),"watch","--runner-home",meta["runner_home"]])),capture_output=True,timeout=20)
     import re
     for line in result.stdout.decode(errors="ignore").splitlines():
         if re.fullmatch("[a-z0-9_ =-]{1,150}",line): print("CYCLES "+line,flush=True)

@@ -1890,8 +1890,8 @@ jobs:
           }
           "target=$($session.target_path)" | Add-Content $env:GITHUB_OUTPUT
           "session=$($session.session_id)" | Add-Content $env:GITHUB_OUTPUT
-      - name: Start only verified idle task for incident 53025411013
-        if: inputs.validation_run == '53025411013' && github.sha == inputs.expected_workflow_sha
+      - name: Transfer verified prior instance to installed release for incident 53027092537
+        if: inputs.validation_run == '53027092537' && github.sha == inputs.expected_workflow_sha
         shell: powershell
         env:
           TARGET_PATH: ${{ steps.session.outputs.target }}
