@@ -176,6 +176,24 @@ def approve_once(supervisor,stream,request,github_get,local_hardware):
 if __name__=="__main__":
     try:
         check(sys.argv[1:] in (["--inspect"],["--confirm","BIND-POLICY-213"]),86)
-        main(sys.argv[1]=="--confirm")
+        if sys.argv[1]=="--inspect":
+            import socket
+            check(socket.gethostname().casefold()=="noteri",100)
+            config=Path(os.environ["LOCALAPPDATA"])/"ReqSys"/"CommandGateway"/"config"
+            audit=readiness(config)
+            try: peer=private_peer("Noteri",TRANSPORT["host"])[0]
+            except Exception: peer="unverified"
+            import contextlib,io
+            state="ok"
+            try:
+                with contextlib.redirect_stdout(io.StringIO()):
+                    main(False)
+            except SystemExit as e:
+                state="blocked_"+str(int(e.code))
+            except Exception as e:
+                state="blocked_"+type(e).__name__
+            print(json.dumps(dict(audit=audit,peer=peer,state=state)))
+        else:
+            main(True)
     except Exception:
         sys.exit(87)
