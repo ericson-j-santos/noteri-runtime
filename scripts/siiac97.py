@@ -124,6 +124,13 @@ def main():
     for k,v in dict(contratos=1000,lote=100,repetir=3,falhar_em=4,timeout=15,limite=180).items(): a.add_argument('--'+k,type=int,default=v)
     if os.name=='nt':
         import pyodbc
+        with closing(pyodbc.connect('DRIVER={ODBC Driver 18 for SQL Server};SERVER=lpc:.;DATABASE=master;Trusted_Connection=yes;Encrypt=yes;TrustServerCertificate=yes',timeout=8,autocommit=True)) as c:
+            for row in c.execute("SELECT name,state,is_read_only FROM sys.databases WHERE name LIKE 'SIIAC[_]LAB%'").fetchall():
+                if re.fullmatch('SIIAC_LAB[A-Za-z_0-9]*',row[0],re.I):
+                    print('PROBE DB',tuple(row),c.execute("SELECT COUNT(*) FROM ["+row[0]+"].sys.tables").fetchone()[0])
+            for row in c.execute("""SELECT CASE WHEN name like '%SIIAC%' OR name LIKE '%LAB%' THEN name ELSE 'other' END,provider,is_data_access_enabled,CASE WHEN data_source in ('localhost','.','(local)','127.0.0.1',@@SERVERNAME,'tcp:localhost','tcp:127.0.0.1','127.0.0.1,1433','localhost,1433',convert(nvarchar(128),SERVERPROPERTY('MachineName'))) THEN 1 ELSE 0 END,server_id FROM sys.servers WHERE is_linked=1""").fetchall():
+                print('PROBE LINK',tuple(row),[tuple(t) for t in c.execute('SELECT uses_self_credential,CASE WHEN local_principal_id=0 OR local_principal_id=SUSER_ID() THEN 1 ELSE 0 END FROM sys.linked_logins WHERE server_id=?',(row[4],))])
+        raise RuntimeError('metadata')
         driver=next((v for v in ('18','17') if 'ODBC Driver '+v+' for SQL Server' in pyodbc.drivers()),None)
         if not driver: raise RuntimeError('missing_driver')
         a.set_defaults(motor='sqlserver',driver=driver)
