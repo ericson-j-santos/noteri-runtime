@@ -104,3 +104,22 @@ def test_explicit_owner_action(tmp_path,monkeypatch,fault):
     if fault=="ok":assert run()==(100,399)
     else:
         with pytest.raises(SystemExit):run()
+
+@pytest.mark.parametrize("fault",["ok","replay","truncated","other_run"])
+def test_window(monkeypatch,fault):
+    import hashlib
+    nonce=b"A"*32
+    run=(42).to_bytes(8,"big")
+    session=b"S"*32
+    expected=b"PC24x7/213/lifetime/v1\0"+session+b"PAIR"+hashlib.sha256(nonce+run+bytes.fromhex(n.DESKTOP_SHA)).digest()
+    def verify(msg,sig):
+        n.check(msg==expected and sig==b"T"*64)
+    monkeypatch.setattr(n,"check_live213",lambda rid,*args:n.check(rid=="42"))
+    body=run+session+b"T"*64
+    if fault=="other_run":body=(43).to_bytes(8,"big")+body[8:]
+    if fault=="truncated":body=body[:-1]
+    if fault=="replay":nonce=b"B"*32
+    def check():return n.verify_window213(nonce,body,lambda path:{},verify)
+    if fault=="ok":assert check()==hashlib.sha256(b"verified-only"+nonce+body).digest()
+    else:
+        with pytest.raises(SystemExit):check()

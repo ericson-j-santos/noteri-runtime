@@ -98,7 +98,7 @@ def access213(desktop,*,version=False,reader=False):
     except (KeyError,ValueError,OSError,subprocess.TimeoutExpired):return "unavailable"
 
 
-def link_probe(folder,create):
+def link_probe(folder,create,window=None):
     import base64,ssl,subprocess,tempfile,hashlib
     server=True
     import time
@@ -110,7 +110,7 @@ def link_probe(folder,create):
     dest=folder/"private-link213.json"
     expected=dict(noteri_endpoint=dict(address=pair[0 if server else 1],port=49213,server_name="noteri.pc24x7.internal"),
                   peer=pair[1],role="server" if server else "client",route=status)
-    if create:
+    if create or window is not None:
         if server:
             if folder!=preflight() or readiness(folder.parent)["github"]!="absent":raise SystemExit(112)
             cert=(folder.parent/"validator213-noteri-server-v1.cer").read_bytes()
@@ -119,6 +119,10 @@ def link_probe(folder,create):
             cert=ssl.PEM_cert_to_DER_cert(p.exact(folder/"desktop.pem").read_text())
         script='\n$ErrorActionPreference=\'Stop\'\n$src=@\'\nusing System;\nusing System.IO;\nusing System.Net;\nusing System.Net.Sockets;\nusing System.Net.Security;\nusing System.Security.Authentication;\nusing System.Security.Cryptography;\nusing System.Security.Cryptography.X509Certificates;\n\npublic static class Validator213 {\n static string Hash(X509Certificate c) {\n  using (var h=SHA256.Create()) return BitConverter.ToString(h.ComputeHash(c.GetRawCertData())).Replace("-","").ToLowerInvariant();\n }\n static void Require(bool value) { if (!value) throw new InvalidOperationException(); }\n static bool Direct(X509Certificate2 cert, X509Certificate2 root, string usage) {\n  using (var chain=new X509Chain()) {\n   chain.ChainPolicy.ExtraStore.Add(root);\n   chain.ChainPolicy.ApplicationPolicy.Add(new Oid(usage));\n   chain.ChainPolicy.VerificationFlags=X509VerificationFlags.AllowUnknownCertificateAuthority;\n   // Offline authority. Only two exact pinned leaves with a direct path are admitted.\n   chain.ChainPolicy.RevocationMode=X509RevocationMode.NoCheck;\n   if (!chain.Build(cert) || chain.ChainElements.Count!=2 ||\n       Hash(chain.ChainElements[1].Certificate)!=Hash(root)) return false;\n   foreach (var s in chain.ChainStatus)\n    if(s.Status!=X509ChainStatusFlags.UntrustedRoot && s.Status!=X509ChainStatusFlags.NoError) return false;\n   foreach (var ext in cert.Extensions) {\n    var eku=ext as X509EnhancedKeyUsageExtension;\n    if (eku!=null) foreach(Oid oid in eku.EnhancedKeyUsages) if(oid.Value==usage) return true;\n   }\n   return false;\n  }\n }\n static void Write(string line) { Console.WriteLine(line);Console.Out.Flush(); }\n public static void Run() {\n  var root=new X509Certificate2(Convert.FromBase64String(Console.ReadLine()));\n  var pub=new X509Certificate2(Convert.FromBase64String(Console.ReadLine()));\n  bool server=Console.ReadLine()=="server";\n  string local=Console.ReadLine(),peer=Console.ReadLine();\n  string own=server?"504aa2aa7727435e9fb1e818744c1b064e5f25efc1280d16e1a6400ca65e52d6":"ac9c4b24088dee6534591cea6bfc183e689e5d336889d357d2c431d4be628f09", other=server?"ac9c4b24088dee6534591cea6bfc183e689e5d336889d357d2c431d4be628f09":"504aa2aa7727435e9fb1e818744c1b064e5f25efc1280d16e1a6400ca65e52d6";\n  string usage="1.3.6.1.5.5.7.3.";\n  Require(Hash(root)=="2bf9d853c1a076e0c7f279f3e1bb113c958054dbd12d0c85155ba8eef83f4e3b" && Hash(pub)==own && !pub.HasPrivateKey && Direct(pub,root,usage+(server?"1":"2")));\n  string name=server?"PC24x7-Validator213-Noteri-Server-v1":"PC24x7-Validator213-954-v1";\n  using(var key=CngKey.Open(name,CngProvider.MicrosoftSoftwareKeyStorageProvider))\n  using(var rsa=new RSACng(key))\n  using(var bound=pub.CopyWithPrivateKey(rsa)){\n    Require(!key.IsMachineKey && key.ExportPolicy==CngExportPolicies.None && key.KeyUsage==CngKeyUsages.Signing && rsa.KeySize==3072);\n    TcpClient tcp=null;\n    if(server){\n      var listener=new TcpListener(IPAddress.Parse(local),49213);\n      listener.ExclusiveAddressUse=true;\n      try{\n        listener.Start(1);\n        var a=listener.BeginAcceptTcpClient(null,null);\n        if(!a.AsyncWaitHandle.WaitOne(210000))Environment.Exit(113);\n        tcp=listener.EndAcceptTcpClient(a);\n      }finally{listener.Stop();}\n    }else{\n      var deadline=DateTime.UtcNow.AddSeconds(110);\n      while(tcp==null && DateTime.UtcNow<deadline){\n        var c=new TcpClient(new IPEndPoint(IPAddress.Parse(local),0));\n        try{\n          var a=c.BeginConnect(IPAddress.Parse(peer),49213,null,null);\n          if(!a.AsyncWaitHandle.WaitOne(4000))throw new SocketException();\n          c.EndConnect(a);tcp=c;\n        }catch(SocketException){c.Close();System.Threading.Thread.Sleep(3000);}\n      }\n      if(tcp==null)Environment.Exit(114);\n    }\n    using(tcp){\n      Require(((IPEndPoint)tcp.Client.RemoteEndPoint).Address.ToString()==peer);\n      tcp.ReceiveTimeout=10000;tcp.SendTimeout=10000;\n      RemoteCertificateValidationCallback check=delegate(object s,X509Certificate remote,X509Chain chain,SslPolicyErrors errors){\n        return remote!=null && Hash(remote)==other && (errors & ~SslPolicyErrors.RemoteCertificateChainErrors)==0 &&\n          Direct(new X509Certificate2(remote),root,usage+(server?"2":"1"));\n      };\n      using(var tls=new SslStream(tcp.GetStream(),false,check,delegate(object sender,string target,X509CertificateCollection certs,X509Certificate remote,string[] issuers){return bound;})){\n        if(server)tls.AuthenticateAsServer(bound,true,SslProtocols.Tls12,false);\n        else tls.AuthenticateAsClient("noteri.pc24x7.internal",new X509CertificateCollection{bound},SslProtocols.Tls12,false);\n        Require(tls.IsAuthenticated && tls.IsMutuallyAuthenticated && tls.IsEncrypted && Hash(tls.RemoteCertificate)==other && Hash(tls.LocalCertificate)==own);\n        byte[] n=new byte[32], m=new byte[32];\n        using(var rng=RandomNumberGenerator.Create())rng.GetBytes(n);\n        tls.Write(n,0,32);tls.Flush();\n        for(int i=0;i<32;){int count=tls.Read(m,i,32-i);Require(count>0);i+=count;}\n        byte[] all=new byte[64];Array.Copy(server?n:m,all,32);Array.Copy(server?m:n,0,all,32,32);\n        using(var h=SHA256.Create())Write(BitConverter.ToString(h.ComputeHash(all)).Replace("-","").ToLowerInvariant());\n      }\n    }\n  }\n }\n}\n\'@\ntry {\n Add-Type -TypeDefinition $src -Language CSharp -ErrorAction Stop\n [Validator213]::Run()\n} catch { exit 115 }\n'
         args=["MIIEITCCAomgAwIBAgIQJhwuPFLS6J9PBfQFafI1uDANBgkqhkiG9w0BAQsFADApMScwJQYDVQQDDB5QQzI0eDcgVmFsaWRhdG9yMjEzIFByaXZhdGUgQ0EwHhcNMjYxMjMxMDMwOTI1WhcNMjgxMjMxMDMxODUwWjApMScwJQYDVQQDDB5QQzI0eDcgVmFsaWRhdG9yMjEzIFByaXZhdGUgQ0EwggGiMA0GCSqGSIb3DQEBAQUAA4IBjwAwggGKAoIBgQC2xqDZgqQOSbAcjQRFCi1CtlwCwcXsEF1r7UslAUg+kCMbm27i6is9b9M/th4QortYD6i1+a7Gimy0Ejum1fIZNmhlm9MORah9Xtcs8XSKbW+EPUprQ9GB0HYnMB/d5szIVRRUvO0EVSozo6bulvGqfh1KYXTImAFKSTzoPXh2ExTmX8pfNY4CkEeRkOP8Fi9GzEZiCK12QXPEa2dVHfdKMSTZWKZet0i+AR2c/2RTMWD6Esq3xkMtKyldS7cIKaZU1svQYus0GJmkfJIsTxUOsJPKIEZ1Ha7HS+okI2krDZbADuBvbo7poE3fIBht+O5NSmTRvgjv44LDxkoD1aZ0BhjTud3mkxmZ5d3hVVVyTGOhXkklIPa6hBykP547CLs4kfKtlY2KR2MKJ0IscfIwCqZaN/zWx9PzxSfy3ra9KqaibUA79l6nyraL+fgpl7xtv8VVv2qAWPu6qrXVE2mSjLhsAyVXvJ57A0YsMHGtQtQ9lF3oQYnJmH3Tt1h7VNECAwEAAaNFMEMwDgYDVR0PAQH/BAQDAgEGMBIGA1UdEwEB/wQIMAYBAf8CAQAwHQYDVR0OBBYEFFJ55QNfJYB6NyKw8F6EbDz7HETgMA0GCSqGSIb3DQEBCwUAA4IBgQBJPZe6VgY7h2wON9FIHnb+CTKi3zglgHuNCt422zcAJUQfDvdSvs+fvENctDB7LkVJu/qRVn/15oauHk67cOdaBmKp6QXC0Z+2aALEU4p8Okaf9zQDmhEuFpcqhe/mqbiOmEw6Jf/hKAcYZ7QJ3eDO3Q8Hi87UWs1njPJIV3i7pywHjtvC+kFM130R9tQB7uFDizIf0MH0gIserguIy1EJ3plqcadisSJtQxdcZnB+lAasszFN3c/xy6+lMTbEwDGNj269H1M8mzgf4iPUx6sa5OJ+LquaEKxOZANuAL8PCzPr9Qq96TebSXeksbCR7XcIuTyn13baxxtALTd+6L6O4xBJvvMaC/m6YNzipSBa+EYsKYgVdf1ty5FMYx5MxiT0vDcNvcrobXExVcPOz2DXXvJT+5jlodYNmUnykFmGusBIiyMSzuZqvTK6eY79A/YYc5vl8Q6yfmyRIlrZImY8dNIF4dpQCUV3VUx7g/0lSw5YTYXK+7wOhI66tIp+vWc=",base64.b64encode(cert).decode(),expected["role"],*pair]
+        if window is not None:
+            record=read(dest)
+            check(record==dict(expected,proof="2fc34860d2221f0b348c886eab5ece26e75e6ddac3f85ed4fec585e34ba9a594"),118)
+            return pair_server213(script,args,window)
         res=subprocess.run([r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe","-NoProfile",
             "-NonInteractive","-EncodedCommand",base64.b64encode(script.encode("utf-16le")).decode()],
             input=("\n".join(args)+"\n").encode(),capture_output=True,timeout=235)
@@ -240,13 +244,11 @@ def main(create):
 
 
 
-DESKTOP_SHA="c0cbddc2bec98345bbd38990590633967cf9ec9d"
+DESKTOP_SHA="3e2a1b1e5617e7c407a5a3759d340fd9a25dbb99"
 REPO="ericson-j-santos/desktop-pc24x7-runtime"
 
-def verify_request(request,run,jobs,trust,hardware):
-    rid=request["run_id"]
-    check(set(request)=={"run_id","desktop","machine","session_id","correlation_id"} and
-          isinstance(rid,str) and rid.isascii() and rid.isdecimal() and str(run["id"])==rid,90)
+def check_live213(rid,run,jobs):
+    check(str(run["id"])==rid,90)
     check(run["repository"]["full_name"]==REPO and run["head_sha"]==DESKTOP_SHA
           and run["head_branch"]=="main" and run["event"]=="workflow_dispatch"
           and run["status"]=="in_progress" and run["run_attempt"]==1 and run["workflow_id"]==475136604
@@ -257,6 +259,13 @@ def verify_request(request,run,jobs,trust,hardware):
     check(j["status"]=="in_progress" and j["run_id"]==run["id"] and j["head_sha"]==DESKTOP_SHA
           and j["runner_name"]=="DESKTOP-PDQK954-runtime" and "self-hosted" in j["labels"]
           and any(s["name"]==TRANSPORT["operation"] and s["status"]=="in_progress" for s in j["steps"]),93)
+
+
+def verify_request(request,run,jobs,trust,hardware):
+    rid=request["run_id"]
+    check(set(request)=={"run_id","desktop","machine","session_id","correlation_id"} and
+          isinstance(rid,str) and rid.isascii() and rid.isdecimal() and str(run["id"])==rid,90)
+    check_live213(rid,run,jobs)
     for k in ("session_id","correlation_id"):
         check(isinstance(request[k],str) and 1<=len(request[k])<=128 and request[k].isascii()
               and request[k].isprintable() and request[k].strip()==request[k],94)
@@ -382,12 +391,12 @@ def independently_read_213():
         path="repos/"+REPO+"/actions/runs/52972295559"
         run=get(path)
         jobs=get(path+"/attempts/1/jobs?per_page=100")
-        if (run["head_sha"]!=DESKTOP_SHA or run["workflow_id"]!=475136604
+        if (run["head_sha"]!="c0cbddc2bec98345bbd38990590633967cf9ec9d" or run["workflow_id"]!=475136604
             or run["repository"]["full_name"]!=REPO or run["id"]!=52972295559
             or run["run_attempt"]!=1 or run["status"]!="completed"
             or jobs["total_count"]!=len(jobs["jobs"])):return "mismatch"
         matches=[j for j in jobs["jobs"] if j["name"]=="validator213" and j["run_id"]==run["id"]
-                 and j["head_sha"]==DESKTOP_SHA and j["runner_name"]=="DESKTOP-PDQK954-runtime"
+                 and j["head_sha"]==run["head_sha"] and j["runner_name"]=="DESKTOP-PDQK954-runtime"
                  and "self-hosted" in j["labels"]]
         return "verified" if len(matches)==1 else "mismatch"
     except (Exception,SystemExit):
@@ -451,6 +460,54 @@ def governed_owner213(gateway,risk):
     return dict(owner,write=True)
 
 
+def verify_window213(nonce,body,get,verify):
+    check(len(body)==104 and len(nonce)==32,119)
+    run,session,sig=body[:8],body[8:40],body[40:]
+    packet=b"PAIR"+hashlib.sha256(nonce+run+bytes.fromhex(DESKTOP_SHA)).digest()
+    verify(b"PC24x7/213/lifetime/v1\0"+session+packet,sig)
+    rid=str(int.from_bytes(run,"big"))
+    path="repos/"+REPO+"/actions/runs/"+rid
+    check_live213(rid,get(path),get(path+"/attempts/1/jobs?per_page=100"))
+    return hashlib.sha256(b"verified-only"+nonce+body).digest()
+
+
+def pair_server213(script,args,window):
+    import secrets,base64,subprocess,threading
+    from noteri_issuer213 import ed,dec
+    start=script.index("        byte[] n=new byte[32]")
+    end=script.index("      }\n    }\n  }",start)
+    script=script[:start]+"""
+        byte[] n=Convert.FromBase64String(Console.ReadLine()),m=new byte[104];
+        Require(n.Length==32 && server);
+        tls.Write(n,0,32);tls.Flush();
+        for(int i=0;i<m.Length;){int count=tls.Read(m,i,m.Length-i);Require(count>0);i+=count;}
+        Write(Convert.ToBase64String(m));
+        var ack=Convert.FromBase64String(Console.ReadLine());
+        Require(ack.Length==32);tls.Write(ack,0,32);tls.Flush();
+"""+script[end:]
+    nonce=secrets.token_bytes(32)
+    with subprocess.Popen([r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe","-NoProfile","-NonInteractive",
+            "-EncodedCommand",base64.b64encode(script.encode("utf-16le")).decode()],
+            stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL) as child:
+        timer=threading.Timer(min(235,max(1,window["expires"]-time.time())),child.kill)
+        timer.daemon=True
+        timer.start()
+        try:
+            child.stdin.write(("\n".join(args+[base64.b64encode(nonce).decode()])+"\n").encode())
+            child.stdin.flush()
+            data=child.stdout.readline(200).strip()
+            check(bool(data),120)
+            proof=verify_window213(nonce,base64.b64decode(data,validate=True),access213(False,reader=True),
+                lambda msg,sig:ed(dec(TRANSPORT["guest_public_key"]),msg,sig))
+            check(time.time()<window["expires"] and readiness(preflight().parent)["github"]=="absent",125)
+            child.stdin.write(base64.b64encode(proof)+b"\n")
+            child.stdin.flush()
+            check(child.wait(timeout=8)==0,126)
+        finally:
+            timer.cancel()
+            if child.poll() is None:child.kill()
+
+
 def check_controller213():
     # Verify the owner gate without persisting any transferable permission.
     rules=Path(os.environ["GITHUB_WORKSPACE"])/"_rules"/"scripts"
@@ -458,7 +515,8 @@ def check_controller213():
     import command_gateway as gateway,owner_risk3_gateway as risk
     for module in (gateway,risk):
         check(Path(module.__file__).resolve()==rules/(module.__name__+".py"),117)
-    governed_owner213(gateway,risk)
+    window=governed_owner213(gateway,risk)
+    link_probe(preflight(),False,window)
 
 
 def serve_approved_213(supervisor,stream,risk,local_hardware,gateway):
