@@ -27,3 +27,44 @@ def test_approval(fault,monkeypatch):
     if fault=="good":assert check()["noteri"]=="3"*64
     else:
         with pytest.raises(SystemExit):check()
+
+
+@pytest.mark.parametrize("fault",["ok","expired","owner_readonly","different_job","different_peer"])
+def test_gateway_exchange(monkeypatch,tmp_path,fault):
+    from types import SimpleNamespace
+    op=n.TRANSPORT["operation"]
+    for name,value in dict(GITHUB_REPOSITORY="ericson-j-santos/noteri-runtime",GITHUB_RUN_ATTEMPT="1",
+         RUNNER_NAME="Noteri-runtime",GITHUB_ACTOR="ericson-j-santos",GITHUB_TRIGGERING_ACTOR="ericson-j-santos",
+         GITHUB_EVENT_NAME="workflow_dispatch",GITHUB_RUN_ID="60",GITHUB_WORKFLOW_SHA="a"*40).items():
+        monkeypatch.setenv(name,value)
+    monkeypatch.setattr(n.time,"time",lambda:105)
+    monkeypatch.setattr(n,"preflight",lambda:tmp_path)
+    gw=SimpleNamespace(load_policy=lambda path:dict(require_session_bootstrap=True,require_preflight_snapshot=True))
+    events=[]
+    def peer(stream,pin):
+        assert pin==n.TRANSPORT["desktop_tls_sha256"]
+        if fault=="different_peer":raise SystemExit(1)
+    def frame(stream,message=None,timeout=None):
+        if message:events.append(message)
+        else:return dict(run_id="42")
+    def decision(s,stream,req,get,hardware,deadline):
+        assert req["run_id"]=="42" and deadline==180
+        return {},dict(session_id="s",correlation_id="c",expires=180,run_id="42"),"test"
+    monkeypatch.setattr(n,"approve_once",decision)
+    monkeypatch.setattr(n,"ReservationSigner",lambda *args:object())
+    def handler(**args):
+        assert len(events)==1 and events[0]["run_id"]=="42"
+        policy=args["gateway"].load_policy(args["policy_path"])
+        local=policy["validator213_954"]["approved_session"]
+        assert local["run_id"]=="60" and local["session_id"]=="s"
+        return args["gateway"]
+    supervisor=SimpleNamespace(_peer213=peer,_frame213=frame,windows_validator213_once=handler)
+    owner=dict(operation=op,write=fault!="owner_readonly",run_id="99" if fault=="different_job" else "60",
+               workflow_sha="a"*40,issued=100,expires=105 if fault=="expired" else 180)
+    def run():return n.serve_approved_213(supervisor,object(),None,None,gw,owner)
+    if fault=="ok":
+        scoped=run()
+        with pytest.raises(SystemExit):scoped.load_policy(tmp_path.parent/"policy.json")
+    else:
+        with pytest.raises(SystemExit):run()
+        assert not events

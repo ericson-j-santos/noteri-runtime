@@ -1,5 +1,5 @@
 """Bind the independently verified issuer without minting a session."""
-import os,sys,json,hashlib,tempfile,ctypes
+import os,sys,json,hashlib,tempfile,ctypes,time
 from pathlib import Path
 from noteri_issuer213 import preflight,check,canon,prove,load,wrapping_key,TRANSPORT,readiness
 PIN="79130a01ddc118ae4fcbd2f37b1e169428e3509e05d5a897f2e30107f9ac09d4"
@@ -116,7 +116,7 @@ def main(create):
 
 
 
-DESKTOP_SHA="d0462349c7681a6a262e2e3d610d3e3a913de06f"
+DESKTOP_SHA="a6398fc1c1668aa2ed16b7aa91293eb3461bb30b"
 REPO="ericson-j-santos/desktop-pc24x7-runtime"
 
 def verify_request(request,run,jobs,trust,hardware):
@@ -142,7 +142,7 @@ def verify_request(request,run,jobs,trust,hardware):
     return dict(trust,desktop=request["desktop"],machine=request["machine"],noteri=hardware)
 
 
-def approve_once(supervisor,stream,request,github_get,local_hardware):
+def approve_once(supervisor,stream,request,github_get,local_hardware,deadline):
     """Called only by the owner gateway on its authenticated 954 channel. No CLI grant."""
     import time
     from noteri_issuer213 import envelope_op,dec,enc,ed
@@ -162,8 +162,9 @@ def approve_once(supervisor,stream,request,github_get,local_hardware):
                               old["validator213_954"],local_hardware())
     trust=validate()
     now=int(time.time())
-    a=dict(operation=TRANSPORT["operation"],run_id=rid,workflow_sha=DESKTOP_SHA,issued=now,expires=now+240,
+    a=dict(operation=TRANSPORT["operation"],run_id=rid,workflow_sha=DESKTOP_SHA,issued=now,expires=min(now+240,deadline),
            session_id=request["session_id"],correlation_id=request["correlation_id"],write=True)
+    check(now<a["expires"],99)
     binding={k:trust[k] for k in ("host","desktop","machine","noteri","desktop_tls_sha256",
              "guest_tls_sha256","noteri_tls_sha256","guest_public_key","public_key")}
     raw=b"PC24x7/213/session/v1\0"+canon(dict(repository=REPO,attempt=1,issuer="Noteri",binding=binding,approval=a))
@@ -175,7 +176,112 @@ def approve_once(supervisor,stream,request,github_get,local_hardware):
     ed(dec(trust["public_key"]),raw,sig)
     check(validate()==trust and now<=time.time()<a["expires"],99)
     supervisor._peer213(stream,TRANSPORT["desktop_tls_sha256"])
-    supervisor._frame213(stream,message=dict(a,signature=enc(sig)))
+    return trust,a,enc(sig)
+
+
+
+class ReservationSigner:
+    """Single use. Only the pinned supervisor's verified guest challenge may be signed."""
+
+    def __init__(self, gateway, policy_path, session_id, correlation_id):
+        folder=preflight()
+        check(policy_path.resolve(strict=True)==folder.parent/"policy.json")
+        self.gateway=gateway
+        self.path=policy_path
+        self.policy=gateway.load_policy(policy_path)
+        self.session=session_id
+        self.correlation=correlation_id
+        self.used=False
+        self._validate()
+        self.record=load(folder/"issuer213.json")
+        identity=prove(self.record)["identity"]
+        check(identity["key"]==self.trust["public_key"])
+        check(wrapping_key(False)[1]==identity["wrapper"])
+
+    def _validate(self):
+        current=self.gateway.load_policy(self.path)
+        check(current==self.policy and current.get("require_session_bootstrap") is True
+              and current.get("require_preflight_snapshot") is True)
+        trust=current["validator213_954"]
+        check(all(trust[k]==TRANSPORT[k] for k in ("host","operation","guest_public_key",
+                  "noteri_tls_sha256","desktop_tls_sha256","guest_tls_sha256")))
+        check(len({trust["desktop"],trust["machine"],trust["noteri"]})==3)
+        a=trust["approved_session"]
+        check(a["write"] is True and a["session_id"]==self.session and self.session
+              and a["correlation_id"]==self.correlation and self.correlation
+              and a["operation"]==TRANSPORT["operation"] and a["run_id"]==os.environ["GITHUB_RUN_ID"]
+              and a["workflow_sha"]==os.environ["GITHUB_WORKFLOW_SHA"]
+              and os.environ["GITHUB_REPOSITORY"]=="ericson-j-santos/noteri-runtime"
+              and os.environ["GITHUB_RUN_ATTEMPT"]=="1" and os.environ["RUNNER_NAME"]=="Noteri-runtime"
+              and type(a["issued"]) is int and type(a["expires"]) is int
+              and a["issued"]<=time.time()<a["expires"]<=a["issued"]+300)
+        self.trust=trust
+
+    def sign(self,raw):
+        from noteri_issuer213 import ed,dec,envelope_op
+        check(not self.used and type(raw) is bytes and len(raw)<=4096)
+        self.used=True
+        self._validate()
+        ticket=json.loads(raw)
+        trust=self.trust
+        a=trust["approved_session"]
+        check(type(ticket["issued"]) is int and a["issued"]<=ticket["issued"]<=time.time())
+        expected=dict(operation=TRANSPORT["operation"],scope=["ericson-j-santos/desktop-pc24x7-runtime",
+            "b7b0f5e918fee545bb14a3e90df79dfd21927743",TRANSPORT["host"],"ericson-j-santos/noteri-runtime",
+            "114ae704b3769588b173aa8fc677d07ca8d7031f",self.correlation],
+            route="73c38463c3c6ab1a4411b21f683f93006f86da39",agent="d23240cbd12265ddb41473ab1ee849829f6d20fe",
+            session_id=self.session,account="pc24x7-validator",
+            script_sha256="f94dc1d01eefb96883d1bd051b24164bd51e28e01ff45f40121919544bb797c9",
+            origin="Noteri",isolated=True,running=True,channel_ready=True,write=True,
+            desktop=trust["desktop"],machine=trust["machine"],noteri=trust["noteri"],
+            guest_host=trust["desktop"],nonce=ticket["nonce"],issued=ticket["issued"],expires=a["expires"])
+        check(raw==canon(expected) and len(bytes.fromhex(ticket["nonce"]))==32)
+        marker=hashlib.sha256(canon([TRANSPORT["operation"],self.session])).hexdigest()
+        path=self.gateway.secure_state_path(self.policy,"validator213","issued-"+marker+".json",create_parent=False)
+        check(load(path)=={"nonce":ticket["nonce"]})
+        signature=envelope_op(dec(self.record["envelope"]),raw)
+        self._validate()
+        check(load(path)=={"nonce":ticket["nonce"]})
+        ed(dec(trust["public_key"]),raw,signature)
+        return signature
+
+def serve_approved_213(supervisor,stream,github_get,local_hardware,gateway,owner_session):
+    """One authenticated stream, one independently admitted owner action, no listener."""
+    check(os.environ.get("GITHUB_REPOSITORY")=="ericson-j-santos/noteri-runtime"
+          and os.environ.get("GITHUB_RUN_ATTEMPT")=="1"
+          and os.environ.get("RUNNER_NAME")=="Noteri-runtime"
+          and os.environ.get("GITHUB_ACTOR")==os.environ.get("GITHUB_TRIGGERING_ACTOR")=="ericson-j-santos"
+          and os.environ.get("GITHUB_EVENT_NAME")=="workflow_dispatch",101)
+    path=preflight().parent/"policy.json"
+    base=gateway.load_policy(path)
+    check(base.get("require_session_bootstrap") is True and base.get("require_preflight_snapshot") is True,102)
+    check(owner_session["operation"]==TRANSPORT["operation"] and owner_session["write"] is True
+          and owner_session["run_id"]==os.environ["GITHUB_RUN_ID"]
+          and owner_session["workflow_sha"]==os.environ["GITHUB_WORKFLOW_SHA"]
+          and type(owner_session["issued"]) is int and type(owner_session["expires"]) is int
+          and owner_session["issued"]<=time.time()<owner_session["expires"]<=owner_session["issued"]+300,103)
+    supervisor._peer213(stream,TRANSPORT["desktop_tls_sha256"])
+    request=supervisor._frame213(stream,timeout=10)
+    trust,grant,signature=approve_once(supervisor,stream,request,github_get,local_hardware,owner_session["expires"])
+    local=dict(owner_session,session_id=grant["session_id"],correlation_id=grant["correlation_id"])
+    local["expires"]=min(local["expires"],grant["expires"])
+    class Scoped:
+        active=True
+        def load_policy(self,target):
+            check(self.active and target==path and gateway.load_policy(path)==base and time.time()<local["expires"],104)
+            return dict(base,validator213_954=dict(trust,approved_session=dict(local)))
+        def __getattr__(self,k):
+            return getattr(gateway,k)
+    scoped=Scoped()
+    try:
+        signer=ReservationSigner(scoped,path,grant["session_id"],grant["correlation_id"])
+        supervisor._peer213(stream,TRANSPORT["desktop_tls_sha256"])
+        scoped.load_policy(path)
+        supervisor._frame213(stream,message=dict(grant,signature=signature))
+        return supervisor.windows_validator213_once(operation=TRANSPORT["operation"],session_id=grant["session_id"],
+            correlation_id=grant["correlation_id"],policy_path=path,gateway=scoped,noteri_stream=stream,signer=signer)
+    finally:
+        scoped.active=False
 
 
 if __name__=="__main__":
