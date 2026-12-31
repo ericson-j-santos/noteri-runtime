@@ -408,8 +408,62 @@ def enforce_owner_213(gateway,policy,owner):
     check(state.head==sha and state.status_count==0,110)
 
 
-def serve_approved_213(supervisor,stream,github_get,local_hardware,gateway,owner_session):
+ACTION213="noteri.validator213.write213.dev"
+SCOPE213="repo://noteri-runtime/environment/dev"
+
+def validate_owner_action(risk,action,cwd,run,sha,sid):
+    command=risk.validate_action(ACTION213,SCOPE213,action)
+    binding=risk.validate_explicit_binding(action,cwd)
+    script=cwd/"scripts"/"noteri_policy213.py"
+    reference="issue-42-write213-"+run+"-"+sid
+    check(action["environment"]=="dev" and binding.get("git_head")==sha==action["git_head"]
+          and action["authorization_ref_sha256"]==hashlib.sha256(reference.encode()).hexdigest()
+          and action["script_sha256"]==risk.sha256_file(script)
+          and command==[sys.executable,str(script),"--confirm",TRANSPORT["operation"]],112)
+    now=int(time.time())
+    expires=int(risk.parse_utc(action["expires_at"]).timestamp())
+    check(now<expires<=now+300,113)
+    return now,expires
+
+
+def governed_owner213(gateway,risk):
+    e=os.environ
+    rid=e["GITHUB_RUN_ID"]
+    sid=e["SESSION_ID"]
+    sha=e["GITHUB_WORKFLOW_SHA"]
+    check(e["MODE"]=="write213" and e["GITHUB_RUN_ATTEMPT"]=="1"
+          and e["RUNNER_NAME"]=="Noteri-runtime" and e["GITHUB_EVENT_NAME"]=="workflow_dispatch"
+          and e["GITHUB_REPOSITORY"]=="ericson-j-santos/noteri-runtime"
+          and e["GITHUB_ACTOR"]==e["GITHUB_TRIGGERING_ACTOR"]=="ericson-j-santos"
+          and e["GITHUB_REF"]=="refs/heads/repair/noteri42-far4025-rc3-13a41985"
+          and e["EXPECTED_RULES_SHA"]==RULES and e["GITHUB_SHA"]==sha==e["EXPECTED_WORKFLOW_SHA"]
+          and e["CORRELATION_ID"]=="noteri-policy213-"+rid+"-1" and rid.isascii() and rid.isdecimal(),114)
+    folder=preflight()
+    policy=gateway.load_policy(folder.parent/"policy.json")
+    config=risk.load_local_config(risk.default_config_path())
+    action=config["actions"][ACTION213]
+    now,expires=validate_owner_action(risk,action,Path(__file__).resolve().parent.parent,rid,sha,sid)
+    owner=dict(operation=TRANSPORT["operation"],session_id=sid,correlation_id=e["CORRELATION_ID"],
+               run_id=rid,workflow_sha=sha,issued=now,expires=expires)
+    enforce_owner_213(gateway,policy,owner)
+    check(bind(policy,prove(load(folder/"issuer213.json")))==policy and readiness(folder.parent)["github"]=="absent",115)
+    check(time.time()<expires,116)
+    return dict(owner,write=True)
+
+
+def check_controller213():
+    # Verify the owner gate without persisting any transferable permission.
+    rules=Path(os.environ["GITHUB_WORKSPACE"])/"_rules"/"scripts"
+    sys.path.insert(0,str(rules))
+    import command_gateway as gateway,owner_risk3_gateway as risk
+    for module in (gateway,risk):
+        check(Path(module.__file__).resolve()==rules/(module.__name__+".py"),117)
+    governed_owner213(gateway,risk)
+
+
+def serve_approved_213(supervisor,stream,risk,local_hardware,gateway):
     """One authenticated stream, one independently admitted owner action, no listener."""
+    owner_session=governed_owner213(gateway,risk)
     check(os.environ.get("GITHUB_REPOSITORY")=="ericson-j-santos/noteri-runtime"
           and os.environ.get("GITHUB_RUN_ATTEMPT")=="1"
           and os.environ.get("RUNNER_NAME")=="Noteri-runtime"
@@ -454,6 +508,9 @@ def serve_approved_213(supervisor,stream,github_get,local_hardware,gateway,owner
 
 if __name__=="__main__":
     try:
+        if sys.argv[1:]==["--confirm",TRANSPORT["operation"]]:
+            check_controller213()
+            sys.exit(0)
         if sys.argv[1:] in (["--link-info"],["--confirm","BIND-LINK-213"]):
             sys.exit(link_probe(preflight(),sys.argv[1]=="--confirm"))
         check(sys.argv[1:] in (["--inspect"],["--confirm","BIND-POLICY-213"]),86)

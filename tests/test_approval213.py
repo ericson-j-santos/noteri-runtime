@@ -69,7 +69,8 @@ def test_gateway_exchange(monkeypatch,tmp_path,fault):
     gw.git_state=lambda *args:SimpleNamespace(head="a"*40,status_count=int(fault=="dirty"))
     owner=dict(session_id="owner",correlation_id="owner-60",operation=op,write=fault!="owner_readonly",run_id="99" if fault=="different_job" else "60",
                workflow_sha="a"*40,issued=100,expires=105 if fault=="expired" else 180)
-    def run():return n.serve_approved_213(supervisor,object(),None,None,gw,owner)
+    monkeypatch.setattr(n,"governed_owner213",lambda *args:owner)
+    def run():return n.serve_approved_213(supervisor,object(),None,None,gw)
     if fault=="ok":
         scoped=run()
         with pytest.raises(SystemExit):scoped.load_policy(tmp_path.parent/"policy.json")
@@ -85,3 +86,21 @@ def test_registration_version(cutoff,expected):
     data=dict(runner_version="2.338.0",registration_deprecates_at=cutoff,runtime_deprecates_at=None)
     assert n.version_status(data,now)==expected
     assert n.version_status({},now)=="unverified"
+
+@pytest.mark.parametrize("fault",["ok","wrong_run","wrong_session","wrong_sha","other_command","expired","extended","other_script"])
+def test_explicit_owner_action(tmp_path,monkeypatch,fault):
+    from types import SimpleNamespace
+    monkeypatch.setattr(n.time,"time",lambda:100)
+    command=[n.sys.executable,str(tmp_path/"scripts"/"noteri_policy213.py"),"--confirm",n.TRANSPORT["operation"]]
+    if fault=="other_command":command[-1]="any"
+    risk=SimpleNamespace(validate_action=lambda *a:command,validate_explicit_binding=lambda *a:dict(git_head="a"*40),
+        sha256_file=lambda p:"abc",parse_utc=lambda x:SimpleNamespace(timestamp=lambda:x))
+    action=dict(environment="dev",git_head="a"*40,script_sha256="bad" if fault=="other_script" else "abc",
+        authorization_ref_sha256=n.hashlib.sha256(b"issue-42-write213-42-sid").hexdigest(),
+        expires_at={"expired":100,"extended":401}.get(fault,399))
+    def run():
+        return n.validate_owner_action(risk,action,tmp_path,"43" if fault=="wrong_run" else "42",
+            "b"*40 if fault=="wrong_sha" else "a"*40,"other" if fault=="wrong_session" else "sid")
+    if fault=="ok":assert run()==(100,399)
+    else:
+        with pytest.raises(SystemExit):run()

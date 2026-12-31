@@ -8,7 +8,7 @@ on:
         required: true
         default: preflight
         type: choice
-        options: [link213, readlink213, preflight, update, diagnose, validate213, identity213, ca213, public213, certify954, inspect954, server213, readserver213, debian213, readdebian213, transport213, readtransport213, issuer213, readissuer213, policy213, readpolicy213]
+        options: [link213, readlink213, preflight, update, diagnose, validate213, identity213, ca213, public213, certify954, inspect954, server213, readserver213, debian213, readdebian213, transport213, readtransport213, issuer213, readissuer213, policy213, readpolicy213, write213]
       expected_workflow_sha:
         description: Exact Noteri workflow source commit
         required: true
@@ -149,7 +149,7 @@ jobs:
           Write-Host "LINK213 $($answer.proof)"
 
   policy213:
-    if: github.actor == 'ericson-j-santos' && github.triggering_actor == github.actor && github.run_attempt == 1 && (inputs.mode == 'policy213' || inputs.mode == 'readpolicy213') && github.ref == 'refs/heads/repair/noteri42-far4025-rc3-13a41985' && github.repository == 'ericson-j-santos/noteri-runtime'
+    if: github.actor == 'ericson-j-santos' && github.triggering_actor == github.actor && github.run_attempt == 1 && (inputs.mode == 'policy213' || inputs.mode == 'readpolicy213' || inputs.mode == 'write213') && github.ref == 'refs/heads/repair/noteri42-far4025-rc3-13a41985' && github.repository == 'ericson-j-santos/noteri-runtime'
     runs-on: [self-hosted, Windows, X64, noteri, reqsys-dev]
     timeout-minutes: 22
     env:
@@ -228,7 +228,38 @@ jobs:
           $argv = @('--action-id', 'noteri.validator213.policy213.dev', '--scope', 'repo://noteri-runtime/environment/dev', '--cwd', $env:TARGET_PATH, '--timeout', '570', '--correlation-id', $env:CORRELATION_ID)
           & python3 -B $gateway @argv
           if ($LASTEXITCODE -ne 0) { throw 'CREDENTIAL_RISK3_BLOCKED' }
+      - name: Authorize exact owner Risk3 action for this run
+        if: inputs.mode == 'write213'
+        shell: powershell
+        env:
+          SESSION_ID: ${{ steps.session.outputs.session }}
+          PYTHONDONTWRITEBYTECODE: "1"
+          TARGET_PATH: ${{ steps.session.outputs.target }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $setter = Join-Path $env:GITHUB_WORKSPACE '_rules/scripts/set_owner_risk3_action.py'
+          $authorization = "issue-42-write213-$($env:GITHUB_RUN_ID)-$($env:SESSION_ID)"
+          $argv = @('--action-id', 'noteri.validator213.write213.dev', '--scope', 'repo://noteri-runtime/environment/dev', '--environment', 'dev', '--repo-root', $env:TARGET_PATH, '--expected-head', $env:GITHUB_SHA, '--script', 'scripts/noteri_policy213.py', '--arg=--confirm', '--arg=REGISTER_LINUX_VALIDATOR_213', '--expires-minutes', '5', '--authorization-ref', $authorization, '--confirm', 'AUTHORIZE-SPECIFIC-RISK3-ACTION')
+          $raw = & python3 -B $setter @argv
+          if ($LASTEXITCODE -ne 0 -or -not $raw) { throw 'RISK3_ACTION_AUTHORIZATION_BLOCKED' }
+          $receipt = @($raw)[-1] | ConvertFrom-Json
+          if ($receipt.status -ne 'authorized' -or $receipt.git_head -ne $env:GITHUB_SHA -or $receipt.broad_development_mode_changed -ne $false) { throw 'RISK3_ACTION_AUTHORIZATION_INVALID' }
+      - name: Check exclusive owner authorization against materialized reservation
+        if: inputs.mode == 'write213'
+        shell: powershell
+        env:
+          SESSION_ID: ${{ steps.session.outputs.session }}
+          PYTHONDONTWRITEBYTECODE: "1"
+          TARGET_PATH: ${{ steps.session.outputs.target }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $gateway = Join-Path $env:GITHUB_WORKSPACE '_rules/scripts/owner_risk3_gateway.py'
+          $argv = @('--action-id', 'noteri.validator213.write213.dev', '--scope', 'repo://noteri-runtime/environment/dev', '--cwd', $env:TARGET_PATH, '--timeout', '570', '--correlation-id', $env:CORRELATION_ID)
+          & python3 -B $gateway @argv
+          if ($LASTEXITCODE -ne 0) { throw 'CREDENTIAL_RISK3_BLOCKED' }
+          Write-Host "POLICY213 owner_gate=verified delivery=pending"
       - name: Verify local policy and registry through read-only gateway
+        if: success() || (failure() && inputs.mode == 'write213' && steps.session.outcome == 'success')
         shell: powershell
         env:
           TARGET_PATH: ${{ steps.session.outputs.target }}
