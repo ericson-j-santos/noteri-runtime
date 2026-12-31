@@ -279,6 +279,14 @@ def verify_request(request,run,jobs,trust,hardware):
     return dict(trust,desktop=request["desktop"],machine=request["machine"],noteri=hardware)
 
 
+def supported213(deadline):
+    status=access213(False,version=True)
+    if status in ("unavailable","unverified","no_session") and deadline-time.time()>230:
+        time.sleep(1)
+        status=access213(False,version=True)
+    return status=="supported"
+
+
 def target213(audit,request=None):
     present=audit["github"]=="offline" and audit.get("validator_id")==22
     if request is None:return audit["github"]=="absent" or present
@@ -303,11 +311,11 @@ def approve_once(supervisor,stream,request,github_get,local_hardware,deadline):
         from concurrent.futures import ThreadPoolExecutor
         # Independent GETs share no credentials or mutable results.
         with ThreadPoolExecutor(max_workers=4) as pool:
-            status=pool.submit(access213,False,version=True)
+            status=pool.submit(supported213,deadline)
             audit=pool.submit(readiness,folder.parent)
             run=pool.submit(github_get,url)
             jobs=pool.submit(github_get,url+"/attempts/1/jobs?per_page=100")
-            check(status.result()=="supported",105)
+            check(status.result(),105)
             check(read(path)==old and target213(audit.result(),request),98)
             return verify_request(request,run.result(),jobs.result(),old["validator213_954"],local_hardware())
     trust=validate()
@@ -325,7 +333,8 @@ def approve_once(supervisor,stream,request,github_get,local_hardware,deadline):
         os.fsync(f.fileno())
     sig=envelope_op(dec(record["envelope"]),raw)
     ed(dec(trust["public_key"]),raw,sig)
-    check(validate()==trust and now<=time.time()<a["expires"],99)
+    check(now<=time.time()<a["expires"]-210,140)
+    check(validate()==trust and now<=time.time()<a["expires"]-210,99)
     supervisor._peer213(stream,TRANSPORT["desktop_tls_sha256"])
     return trust,a,enc(sig)
 

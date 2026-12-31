@@ -150,3 +150,11 @@ def test_resume_only(state,rid,ok):
     audit=dict(github=state,validator_id=rid)
     assert n.target213(audit,dict(session_id="r022-test")) is ok
     assert n.target213(audit,dict(session_id="v213-test")) is (state=="absent")
+
+@pytest.mark.parametrize("state,remaining,good", [("unavailable",260,True),("unverified",212,False),("runtime_blocked",260,False),("registration_blocked",260,False)])
+def test_support_query(monkeypatch,state,remaining,good):
+    results=iter([state,"supported"])
+    monkeypatch.setattr(n,"access213",lambda *a,**kw:next(results))
+    monkeypatch.setattr(n.time,"time",lambda:0)
+    monkeypatch.setattr(n.time,"sleep",lambda t:None)
+    assert n.supported213(remaining) is good
