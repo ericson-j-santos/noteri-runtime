@@ -700,10 +700,10 @@ def write_run_receipt(
     return bound
 
 
-RECOVERY_REV = "612cb810c00c59dad09693d09ec6dd17971bd84e"
+RECOVERY_REV = "cc85a6935ca073d768efa3e4b29e901925572165"
 RECOVERY_BINDING = "39cb29a91878e3fe747c80c460c79cc56c73e61d14734e4847604a08b867396e"
 RECOVERY_FILES = {
-    "recover_noteri_gateway_journal.py": "aa3deb4cdb32388a98eedb9e4e43d1dd23cf9967cb4b3ca0b6b67a9f4c4c37ea",
+    "recover_noteri_gateway_journal.py": "477510c50b4dfc49e23c9e76642dcd032255c2fe3a3116000adb1a862285724a",
     "install_command_gateway_host.py": "8e0f02904631431858d3fec1f70aceb12f35bad4306e70a2101768e4cb84eb25",
     "update_command_gateway_host.py": "cd2d698a097d0f7e78c38e77f7258b33f82e0127e1392c4de9eba2152380f30d",
 }
@@ -982,4 +982,3 @@ def main() -> int:
 
 if __name__ == "__main__":
     raise SystemExit(main())
-

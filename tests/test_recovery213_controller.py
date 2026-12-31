@@ -97,3 +97,23 @@ class Recovery213Tests(unittest.TestCase):
             old, obj[key] = obj[key], value
             self.assertFalse(auth.verify_session_grant(*args, "a"*32))
             obj[key] = old
+
+
+class Archive213IntegrationTests(unittest.TestCase):
+    def test_candidate_matches_scope(self):
+        from contextlib import ExitStack
+        repo=P.parents[1]
+        root=repo/"_candidate"
+        with ExitStack() as stack:
+            stack.enter_context(patch.object(sys,"path",[str(P.parent),*sys.path]))
+            import noteri_archive213 as a
+            if not (root/".git").exists():
+                self.assertNotEqual(__import__("os").getenv("GITHUB_JOB"),"validate213")
+                self.skipTest("Requires the pinned independent workflow checkout")
+            tmp=Path(stack.enter_context(tempfile.TemporaryDirectory())).resolve()
+            rec=a.candidate(tmp,root)
+            self.assertEqual(rec.BINDING_213,m.RECOVERY_BINDING)
+            self.assertEqual(rec.SOURCE_213,m.RULES_COMMIT)
+            self.assertEqual(rec.sha256_file(Path(rec.__file__)),a.DIGEST)
+            self.assertEqual(hashlib.sha256("|".join(("FAR4025-213-v1",*rec.RECONCILED_213,
+                                                      rec.POLICY_213)).encode()).hexdigest(),m.RECOVERY_BINDING)
