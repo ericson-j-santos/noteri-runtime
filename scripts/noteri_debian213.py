@@ -106,6 +106,48 @@ def mode(args):
 
 TRANSPORT={"version":1,"host":"DESKTOP-PDQK954","operation":"REGISTER_LINUX_VALIDATOR_213","ca_sha256":"2bf9d853c1a076e0c7f279f3e1bb113c958054dbd12d0c85155ba8eef83f4e3b","desktop_tls_sha256":"ac9c4b24088dee6534591cea6bfc183e689e5d336889d357d2c431d4be628f09","noteri_tls_sha256":"504aa2aa7727435e9fb1e818744c1b064e5f25efc1280d16e1a6400ca65e52d6","guest_tls_sha256":"e2bf1526ee58d5f90a7a96cc910009a5e0ae47ba831eaac79abd7a8eb10b313c","guest_public_key":"j/fA75suLvjX9yXgCH+Kz+LMShscD2Q3U4F/NaeYLig=","noteri_name":"noteri.pc24x7.internal","guest_name":"debian954.pc24x7.internal","desktop_commitment":"6d4262aea732331bf36fbf224ec8002c19f21969462505468a05deb42d8fbea4","debian_commitment":"22c794c1fb008494183ac5ef95b432da2ce1b4227ea1203a5bf1b96cbc1e4080"}
 
+
+def readiness(root):
+    import os
+    result={"policy":False,"issuer":False,"session":False,"github":"unavailable"}
+    path=root/"policy.json"
+    if path.is_file() and path.resolve(strict=True)==path:
+        trust=json.loads(path.read_text("utf-8-sig")).get("validator213_954")
+        if isinstance(trust,dict):
+            result["policy"]=all(trust.get(k)==TRANSPORT[k] for k in
+                ("operation","host","desktop_tls_sha256","guest_tls_sha256","noteri_tls_sha256","guest_public_key"))
+            result["issuer"]=bool(trust.get("public_key") and trust.get("public_key")!=trust.get("guest_public_key"))
+            result["session"]=isinstance(trust.get("approved_session"),dict)
+    cli=Path(r"C:\Program Files\GitHub CLI\gh.exe")
+    if not cli.is_file() or cli.resolve()!=cli:
+        return result
+    env={k:v for k,v in os.environ.items() if k.upper() in
+         {"USERPROFILE","SYSTEMROOT","WINDIR","LOCALAPPDATA","APPDATA","TEMP","TMP","SYSTEMDRIVE"}}
+    env.update(GH_HOST="github.com",GH_PROMPT_DISABLED="1",GIT_TERMINAL_PROMPT="0")
+    def get(path):
+        p=subprocess.run([str(cli),"api","--method","GET",path],stdin=subprocess.DEVNULL,
+                         capture_output=True,timeout=8,env=env)
+        return json.loads(p.stdout) if not p.returncode else {}
+    try:
+        result["github"]="identity_unverified"
+        if get("user").get("login","").casefold()!="ericson-j-santos":
+            return result
+        result["github"]="registry_unavailable"
+        data=get("repos/ericson-j-santos/noteri-runtime/actions/runners?per_page=100")
+        rows=data.get("runners")
+        if not isinstance(rows,list) or len(rows)!=data.get("total_count"):
+            return result
+        matches=[r for r in rows if r.get("name","").casefold()=="noteri-linux-validate213"
+                 or any(q.get("name")=="far4025-independent-validator" for q in r.get("labels",[]))]
+        result["github"]="absent" if not matches else "reconcile"
+        if (len(matches)==1 and matches[0].get("name")=="Noteri-linux-validate213"
+                and matches[0].get("os","").casefold()=="linux" and matches[0].get("id")!=21
+                and any(q.get("name")=="far4025-independent-validator" for q in matches[0]["labels"])):
+            result["github"]="online" if matches[0].get("status")=="online" else "offline"
+    except Exception:
+        pass
+    return result
+
 def transport(args):
     import os,hashlib
     if read()!="DISTINCT" or read()!="DISTINCT":
@@ -133,7 +175,7 @@ def transport(args):
             os.fsync(fp.fileno())
     if safe(dest).stat().st_size>=4096 or dest.read_text()!=json.dumps(TRANSPORT,sort_keys=True):
         return 59
-    print(json.dumps(dict(digest=hashlib.sha256(json.dumps(TRANSPORT,sort_keys=True,separators=(",",":")).encode()).hexdigest())))
+    print(json.dumps(dict(audit=readiness(root) if args==["--transport-info"] else {},digest=hashlib.sha256(json.dumps(TRANSPORT,sort_keys=True,separators=(",",":")).encode()).hexdigest())))
     return 0
 
 def run(args):

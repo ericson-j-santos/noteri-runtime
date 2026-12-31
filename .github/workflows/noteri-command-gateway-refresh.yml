@@ -141,6 +141,12 @@ jobs:
           $answer = $evt.stdout | ConvertFrom-Json
           if ($answer.digest -cnotmatch '^[0-9a-f]{64}$') { throw 'TRANSPORT213_INVALID' }
           Write-Host "TRANSPORT213 $($answer.digest)"
+          if ($answer.audit.github -notin @('unavailable','identity_unverified','registry_unavailable','absent','reconcile','online','offline')) { throw 'AUDIT_INVALID' }
+          foreach ($key in 'policy','issuer','session') {
+            if ($answer.audit.$key -isnot [bool]) { throw 'AUDIT_INVALID' }
+            Write-Host "AUDIT213 $key=$($answer.audit.$key)"
+          }
+          Write-Host "AUDIT213 github=$($answer.audit.github)"
 
   debian213:
     if: github.actor == 'ericson-j-santos' && github.triggering_actor == github.actor && github.run_attempt == 1 && (inputs.mode == 'debian213' || inputs.mode == 'readdebian213') && github.ref == 'refs/heads/repair/noteri42-far4025-rc3-13a41985' && github.repository == 'ericson-j-santos/noteri-runtime'
