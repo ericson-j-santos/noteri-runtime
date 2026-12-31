@@ -297,17 +297,179 @@ jobs:
         shell: powershell
         run: |
           if ($env:COMPUTERNAME -ne "Noteri" -or $env:FIXTURE.Split(":")[0] -ne $env:GITHUB_SHA) { throw "target" }
-          $cn=[System.Data.SqlClient.SqlConnection]::new('Server=lpc:.;Database=SIIAC_Lab_Dest;Integrated Security=true;Connect Timeout=30')
-          $cn.Open()
-          function Query97([string]$sql){$q=$cn.CreateCommand();$q.CommandTimeout=180;$q.CommandText=$sql;return $q.ExecuteScalar()}
-          $cn.add_InfoMessage({param($a,$b) Write-Host "CERT97 info=$($b.Errors[0].Number)"})
-          $v=Query97 "SELECT CONCAT('direct=',ISNULL(SUSER_ID(ORIGINAL_LOGIN()),-1),' sid=',SUSER_ID(),' login=',(SELECT COUNT(*) FROM sys.server_principals WHERE name=ORIGINAL_LOGIN()),' localmap=',(SELECT COUNT(*) FROM sys.linked_logins l JOIN sys.servers s ON s.server_id=l.server_id WHERE s.name='R52_954' AND local_principal_id=SUSER_ID()),' maps=',(SELECT COUNT(*) FROM sys.linked_logins l JOIN sys.servers s ON s.server_id=l.server_id WHERE s.name='R52_954'),' provider=',(SELECT provider FROM sys.servers WHERE name='R52_954'))"
-          Write-Output "CERT97 $v"
+          $ErrorActionPreference='Stop'
+          @'
+          import time,sys,json,hashlib,os,re,subprocess,threading
+          from collections import Counter
+          def require(ok,code):
+              if not ok: raise RuntimeError(code)
+          def connect():
+              require(os.getenv('COMPUTERNAME','').lower()=='noteri' and os.getenv('GITHUB_REPOSITORY')=='ericson-j-santos/noteri-runtime','host')
+              import pyodbc
+              pyodbc.pooling=False
+              db=pyodbc.connect('DRIVER={ODBC Driver 18 for SQL Server};SERVER=lpc:.;DATABASE=SIIAC_Lab_Dest;Trusted_Connection=yes;Encrypt=yes;TrustServerCertificate=yes;APP=SIIAC_R497',autocommit=True,timeout=15)
+              db.timeout=150
+              return db
           
-          foreach($stmt in @("SELECT n FROM OPENQUERY(R52_954,'SELECT COUNT_BIG(*) n FROM SIIAC_Lab_RO.dbo.R97Source')","SELECT COUNT_BIG(*) FROM [R52_954].SIIAC_Lab_RO.dbo.R97Source","SELECT COUNT_BIG(*) FROM OPENQUERY(R52_954,'SELECT * FROM SIIAC_Lab_RO.dbo.R97Source WHERE seq BETWEEN 1 AND 25000')")){
-           try{Write-Output "CERT97 result=$(Query97 $stmt)"}catch{Write-Output "CERT97 error=$($_.Exception.InnerException.Message)"}
-          }
-          Query97 "EXEC master.dbo.sp_serveroption 'R52_954','rpc out','true'; EXEC master.dbo.sp_serveroption 'R52_954','remote proc transaction promotion','false'"
-          foreach($stmt in @("EXEC ('SELECT COUNT_BIG(*) FROM dbo.R97Source') AT R52_954","EXEC R52_954.SIIAC_Lab_RO.sys.sp_executesql N'SELECT COUNT_BIG(*) FROM dbo.R97Source'")){
-           try{Write-Output "CERT97 rpc=$(Query97 $stmt)"}catch{Write-Output "CERT97 error=$($_.Exception.InnerException.Message)"}
-          }
+          def sample(c):
+              return list(map(int,c.execute('SELECT physical_memory_in_use_kb*CAST(1024 AS bigint),used_log_space_in_bytes,(SELECT SUM(CAST(size AS bigint))*8192 FROM sys.database_files WHERE type=1) FROM sys.dm_os_process_memory CROSS JOIN sys.dm_db_log_space_usage').fetchone()))
+          
+          TAG='RX97'
+          PROOFS=[["p1",1010000,"179caf3800ad0f631f63d6cc9c04dd539e2e18f44061efa8c3a927b1406f5507"],["p2",1000000,"267ab05bae9ced241d1643bd86161c5f21112c02c7e9da322cd42f2fe24d21db"],["c",656250,"a04d7507c590dc329a82a2de8ee51d38bb6be7463116d660581e2c98ca148155"],["m",1500000,"41bb7c1ce929cc3b45c1529fa28c74a81662830121972b9ae7901f56f0c7182e"],["a",200000,"2547bafbb0354c5a8fc2529365393722b1cb6a4f8947ab865122cd6b19d7e4e6"]]
+          def emit(**kw):print('HOM97',json.dumps(kw),flush=True)
+          
+          SQL="""CREATE PROCEDURE dbo.SIIAC2_exec_carga_lote_RX97
+           @ultimo int, @pausa bit=0, @memMinMB int=1024, @logMaxPct int=85, @leituraMaxMs int=500, @estaveis int=3, @reserveMB int=32, @bytesRow int=2048, @retries int=8
+          AS
+          BEGIN
+           SET NOCOUNT ON;
+           SET XACT_ABORT ON;
+           IF DB_NAME()<>'SIIAC_Lab_Dest' OR @@TRANCOUNT<>0 OR @ultimo IS NULL OR @ultimo NOT BETWEEN 0 AND 1000000
+           OR ISNULL(@memMinMB,0)<1 OR ISNULL(@logMaxPct,0) NOT BETWEEN 1 AND 100 OR ISNULL(@leituraMaxMs,0)<1 OR ISNULL(@estaveis,0) NOT BETWEEN 1 AND 100
+           THROW 51101,'Invalid parameters',1;
+           DECLARE @ini int=@ultimo+1,@fim int,@link sysname,@q nvarchar(4000),@cmd nvarchar(max),@rows int,@rc int,
+           @size int=25000,@last int=0,@ok int=0,@next int,@mem bigint,@pressure int,@log decimal(7,3),@ms int,@reason int,@t datetime2;
+           SELECT TOP(1) @last=fim,@size=proximo,@ok=estavel FROM dbo.RX97_marco ORDER BY fim DESC;
+           IF @ultimo<@last OR @last=1000000 RETURN 0;
+           IF @ultimo<>@last THROW 51102,'Gap',1;
+           DECLARE @ate int;
+           SELECT @ate=MAX(seq) FROM #fonte;
+           SET @fim=IIF(@ultimo<400000 AND @ultimo+@size>400000,400000,IIF(@ultimo+@size>1000000,1000000,@ultimo+@size));
+           IF @reserveMB IS NULL OR @reserveMB NOT BETWEEN 8 AND 4096 OR @bytesRow IS NULL OR @bytesRow NOT BETWEEN 512 AND 65536 OR @retries IS NULL OR @retries NOT BETWEEN 0 AND 30 THROW 51210,'Guard parameters',1;
+           DECLARE @cap bigint,@used bigint,@need bigint=CONVERT(bigint,@reserveMB)*1048576+CONVERT(bigint,@bytesRow)*(@fim-@ini+1),@attempt int=0;
+           WHILE 1=1
+           BEGIN
+           SELECT @cap=total_log_size_in_bytes,@used=used_log_space_in_bytes FROM sys.dm_db_log_space_usage;
+           IF @cap IS NULL OR @used IS NULL THROW 51211,'Log visibility',1;
+           IF (@used+@need)*100<=@cap*@logMaxPct BREAK;
+           IF @attempt>=@retries THROW 51212,'Log capacity',1;
+           IF @attempt IN (0,4) AND DATABASEPROPERTYEX(DB_NAME(),'Recovery')='SIMPLE' CHECKPOINT;
+           WAITFOR DELAY '00:00:01';
+           SET @attempt+=1;
+           END;
+           BEGIN TRY
+           IF @ate IS NULL OR @ini>@ate
+           BEGIN
+           -- Session-local, bounded to one 25k window, never used as a checkpoint.
+           SET @ate=@fim;
+           TRUNCATE TABLE #fonte;
+           SET @t=SYSUTCDATETIME();
+           SET @q=CASE WHEN @ini=400001 AND NOT EXISTS(SELECT 1 FROM dbo.RX97_auditoria WHERE ultimo=400000) THEN N'/*R52FAULT97*/ WAITFOR DELAY ''00:00:20''; ' ELSE N'' END+N'SELECT * FROM dbo.R97Source WHERE seq BETWEEN '+CONVERT(varchar(15),@ini)+' AND '+CONVERT(varchar(15),@ate);
+           INSERT #fonte EXEC (@q) AT R52_954;
+           IF (SELECT COUNT_BIG(*) FROM #fonte WHERE seq BETWEEN @ini AND @ate)<>@ate-@ini+1 THROW 51105,'Incomplete source',1;
+           SET @ms=DATEDIFF(millisecond,@t,SYSUTCDATETIME());
+           END
+           ELSE SET @ms=0;
+           IF @fim>@ate SET @fim=@ate;
+           SET @rows=2*(@fim-@ini+1);
+           BEGIN TRAN;
+           EXEC @rc=sys.sp_getapplock @Resource='RX97_carga',@LockMode='Exclusive',@LockOwner='Transaction',@LockTimeout=10000;
+           IF @rc<0 THROW 51106,'Lock unavailable',1;
+           IF ISNULL((SELECT MAX(fim) FROM dbo.RX97_marco),0)<>@ultimo BEGIN COMMIT; RETURN 0; END;
+           SELECT @cap=total_log_size_in_bytes,@used=used_log_space_in_bytes FROM sys.dm_db_log_space_usage;
+           IF @cap IS NULL OR @used IS NULL OR (@used+@need)*100>@cap*@logMaxPct
+           BEGIN ROLLBACK; THROW 51212,'Log capacity',1; END;
+           SET @rows=0;
+           SELECT DISTINCT f01 INTO #keys97 FROM #fonte WHERE seq BETWEEN @ini AND @fim AND f02>='20261101' AND f02<'20261201';
+           IF @@ROWCOUNT<>@fim-@ini+1 THROW 51110,'Key range mismatch',1;
+           CREATE UNIQUE CLUSTERED INDEX ix_key ON #keys97(f01);
+           INSERT dbo.RX97_p1 SELECT v.f01,CASE WHEN r.j=2 THEN CONVERT(date,'20250101',112) ELSE v.f02 END,v.f03,v.f04,v.f05,v.f07,v.f08,v.f14,v.f10,v.f11,r.j FROM #fonte v JOIN #keys97 k ON k.f01=v.f01 CROSS JOIN (VALUES(1),(2),(3)) r(j) WHERE (r.j=1 OR (r.j=2 AND v.seq%100=0)) OPTION(MAXDOP 1);
+           SET @rows+=@@ROWCOUNT;
+           INSERT dbo.RX97_p2 SELECT v.f01,v.f17,v.f18,r.j FROM #fonte v JOIN #keys97 k ON k.f01=v.f01 CROSS JOIN (VALUES(1),(2),(3)) r(j) WHERE (r.j=1) OPTION(MAXDOP 1);
+           SET @rows+=@@ROWCOUNT;
+           INSERT dbo.RX97_c SELECT v.f01,v.f16,r.j FROM #fonte v JOIN #keys97 k ON k.f01=v.f01 CROSS JOIN (VALUES(1),(2),(3)) r(j) WHERE (r.j=1 AND v.f16 IS NOT NULL) OPTION(MAXDOP 1);
+           SET @rows+=@@ROWCOUNT;
+           INSERT dbo.RX97_m SELECT v.f01,v.f03,v.f04,v.f05,v.f10,v.f11,r.j FROM #fonte v JOIN #keys97 k ON k.f01=v.f01 CROSS JOIN (VALUES(1),(2),(3)) r(j) WHERE (v.seq%2=0) OPTION(MAXDOP 1);
+           SET @rows+=@@ROWCOUNT;
+           INSERT dbo.RX97_a SELECT v.f01,r.j FROM #fonte v JOIN #keys97 k ON k.f01=v.f01 CROSS JOIN (VALUES(1),(2),(3)) r(j) WHERE (r.j=1 AND v.seq%5=0) OPTION(MAXDOP 1);
+           SET @rows+=@@ROWCOUNT;
+           SELECT @mem=available_physical_memory_kb/1024,@pressure=system_low_memory_signal_state FROM sys.dm_os_sys_memory;
+           SELECT @log=used_log_space_in_percent FROM sys.dm_db_log_space_usage;
+           IF @mem IS NULL OR @pressure IS NULL OR @log IS NULL THROW 51107,'No telemetry',1;
+           SET @reason=IIF(@mem<@memMinMB OR @pressure=1,1,0)+IIF(@log>=@logMaxPct,2,0)+IIF(@ms>=@leituraMaxMs,4,0);
+           SET @ok=IIF(@reason=0 AND @ms<=@leituraMaxMs*0.8 AND @log<=@logMaxPct-5 AND @mem>=@memMinMB*1.1,@ok+1,0);
+           SET @next=CASE WHEN @reason<>0 THEN CASE @size WHEN 25000 THEN 10000 WHEN 10000 THEN 5000 ELSE 1000 END
+           WHEN @ok>=@estaveis THEN CASE @size WHEN 1000 THEN 5000 WHEN 5000 THEN 10000 ELSE 25000 END ELSE @size END;
+           IF @ok>=@estaveis SET @ok=0;
+           INSERT dbo.RX97_marco VALUES(@ini,@fim,@size,@next,@ok,@rows,@mem,@pressure,@log,@ms,@reason,HOST_ID(),SYSUTCDATETIME());
+           IF @pausa=1 BEGIN WAITFOR DELAY '00:00:30'; THROW 51108,'Not interrupted',1; END;
+           COMMIT;
+           END TRY
+           BEGIN CATCH
+           IF XACT_STATE()<>0 ROLLBACK;
+           IF ERROR_NUMBER()<>51212 INSERT dbo.RX97_auditoria VALUES(@ultimo,ERROR_NUMBER(),SYSUTCDATETIME());
+           THROW;
+           END CATCH
+          END
+          """
+          PROC='dbo.SIIAC2_exec_carga_lote_'+TAG
+          LEVELS=[1000,5000,10000,25000]
+          LIMITS=(1024,85,500,3)
+          def install(db):
+              if db.execute('SELECT OBJECT_ID(?)',PROC).fetchone()[0] is None:
+                  db.execute('SET XACT_ABORT ON; BEGIN TRAN')
+                  db.execute('CREATE TABLE dbo.RX97_p1(f01 nvarchar(256) NOT NULL,f02 date,f03 nvarchar(256),f04 nvarchar(256),f05 nvarchar(256),f07 nvarchar(256),f08 nvarchar(256),f14 nvarchar(256),f10 bit,f11 bit,occ int NOT NULL,PRIMARY KEY(f01,occ))')
+                  db.execute('CREATE TABLE dbo.RX97_p2(f01 nvarchar(256) NOT NULL,f17 nvarchar(256),f18 nvarchar(256),occ int NOT NULL,PRIMARY KEY(f01,occ))')
+                  db.execute('CREATE TABLE dbo.RX97_c(f01 nvarchar(256) NOT NULL,f16 nvarchar(256),occ int NOT NULL,PRIMARY KEY(f01,occ))')
+                  db.execute('CREATE TABLE dbo.RX97_m(f01 nvarchar(256) NOT NULL,f03 nvarchar(256),f04 nvarchar(256),f05 nvarchar(256),f10 bit,f11 bit,occ int NOT NULL,PRIMARY KEY(f01,occ))')
+                  db.execute('CREATE TABLE dbo.RX97_a(f01 nvarchar(256) NOT NULL,occ int NOT NULL,PRIMARY KEY(f01,occ))')
+                  db.execute('CREATE TABLE dbo.'+TAG+'_marco(ini int UNIQUE,fim int PRIMARY KEY,tamanho int,proximo int,estavel int,linhas int,mem bigint,pressao int,logpct decimal(7,3),ms int,motivo int,pid int,instante datetime2)')
+                  db.execute('CREATE TABLE dbo.'+TAG+'_auditoria(ultimo int,erro int,instante datetime2)')
+                  db.execute('CREATE TABLE dbo.'+TAG+'_resultado(id int PRIMARY KEY,resultado varchar(2000))')
+                  db.execute(SQL)
+                  db.execute('COMMIT')
+              require(db.execute('SELECT OBJECT_DEFINITION(OBJECT_ID(?))',PROC).fetchone()[0].replace(chr(13),'').strip()==SQL.strip(),'definition')
+          def last(c):return c.execute('SELECT ISNULL(MAX(fim),0) FROM dbo.'+TAG+'_marco').fetchone()[0]
+          def marks(c):return [tuple(x) for x in c.execute('SELECT * FROM dbo.'+TAG+'_marco ORDER BY fim')]
+          def execute(c,pos,pause):
+              c.execute('EXEC '+PROC+' ?,?,?,?,?,?',pos,int(pause),*LIMITS).close()
+          
+          def setup(c):
+              c.execute('CREATE TABLE #fonte(seq int PRIMARY KEY,f01 nvarchar(256),f02 date,f03 nvarchar(256),f04 nvarchar(256),f05 nvarchar(256),f06 nvarchar(256),f07 nvarchar(256),f08 nvarchar(256),f09 nvarchar(256),f10 bit,f11 bit,f12 nvarchar(256),f13 nvarchar(256),f14 nvarchar(256),f15 nvarchar(256),f16 nvarchar(256),f17 nvarchar(256),f18 nvarchar(256))')
+          def bench():
+              c=connect()
+              install(c)
+              setup(c)
+              start=time.monotonic()
+              init=sample(c)
+              peak=init.copy()
+              pos=last(c)
+              emit(start=pos,base=init)
+              tries=0
+              while pos<1000000:
+                  try:
+                      execute(c,pos,False)
+                      new=last(c)
+                      require(new>pos,'stalled')
+                      pos=new
+                      tries=0
+                      peak=list(map(max,peak,sample(c)))
+                  except Exception as e:
+                      codes=re.findall(r'\((\d+)\)',str(e))
+                      emit(at=pos,codes=codes,state=str(e)[:5])
+                      c.close()
+                      c=connect()
+                      require(last(c)==pos,'changed')
+                      tries+=1
+                      if tries>5:raise
+                      if '51212' in codes:
+                          require(c.execute("select log_reuse_wait_desc from sys.databases where database_id=db_id()").fetchval() in ('NOTHING','CHECKPOINT','OLDEST_PAGE'),'log_hold')
+                          c.execute('CHECKPOINT')
+                      elif pos==400000:
+                          if not c.execute('select count(*) from dbo.RX97_auditoria where ultimo=400000').fetchval():
+                              c.execute('INSERT dbo.RX97_auditoria VALUES(400000,51997,SYSUTCDATETIME())')
+                      else: raise
+                      time.sleep(2*tries)
+                      setup(c)
+              emit(seconds=round(time.monotonic()-start,2),peak=peak,final=sample(c))
+              before=marks(c)
+              execute(c,0,False)
+              require(before==marks(c),'replay')
+              emit(replay=True,batches=dict(Counter(x[2] for x in before)),rows=sum(x[5] for x in before))
+              c.close()
+          try:bench()
+          except Exception as ex:
+              emit(failure=type(ex).__name__,detail=str(ex)[:180])
+              sys.exit(1)
+          '@ | python -I -B -
+          if($LASTEXITCODE){throw 'lab_failed'}
