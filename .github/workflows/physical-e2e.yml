@@ -2,6 +2,12 @@ name: Noteri Physical E2E
 
 on:
   workflow_dispatch:
+    inputs:
+      scenario:
+        type: choice
+        default: runtime
+        options: [runtime, siiac-r2]
+        description: Isolated test
 
 permissions:
   contents: read
@@ -12,6 +18,7 @@ concurrency:
 
 jobs:
   e2e:
+    if: inputs.scenario != 'siiac-r2'
     name: Validate exact noteri-runtime SHA on Noteri
     runs-on: [self-hosted, Windows, X64, noteri, reqsys-dev]
     timeout-minutes: 8
@@ -67,3 +74,24 @@ jobs:
           path: artifacts/noteri-runtime/evidence.json
           if-no-files-found: error
           retention-days: 30
+
+  siiac-r2:
+    if: inputs.scenario == 'siiac-r2' && github.ref == 'refs/heads/feat/siiac-r2-noteri-97'
+    runs-on: [self-hosted, Windows, X64, noteri, reqsys-dev]
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: R2 isolated lab
+        shell: powershell
+        run: |
+          if ($env:COMPUTERNAME -ne 'Noteri' -or (git rev-parse HEAD).Trim() -ne $env:GITHUB_SHA) { throw 'wrong_target' }
+          python -I -B scripts/siiac97.py
+          if ($LASTEXITCODE) { throw 'lab_failed' }
+      - name: Separate SQL readback
+        shell: powershell
+        run: |
+          python -I -B scripts/siiac97_check.py
+          if ($LASTEXITCODE) { throw 'readback_failed' }
