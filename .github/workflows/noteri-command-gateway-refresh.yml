@@ -8,7 +8,7 @@ on:
         required: true
         default: preflight
         type: choice
-        options: [cycles213, supervisor213, archive213, inspect213, link213, readlink213, preflight, update, diagnose, validate213, identity213, ca213, public213, certify954, inspect954, server213, readserver213, debian213, readdebian213, transport213, readtransport213, issuer213, readissuer213, policy213, readpolicy213, write213]
+        options: [isolation1705, cycles213, supervisor213, archive213, inspect213, link213, readlink213, preflight, update, diagnose, validate213, identity213, ca213, public213, certify954, inspect954, server213, readserver213, debian213, readdebian213, transport213, readtransport213, issuer213, readissuer213, policy213, readpolicy213, write213]
       validation_run:
         description: Completed independent Linux run for this exact revision
         required: false
@@ -1972,3 +1972,96 @@ jobs:
           if not all(12000<=y-x<=25000 for x,y in zip(times[1:],times[2:])) or not 0<=time.time()*1000-times[-1]<900000: raise SystemExit(4)
           print("CYCLES954 verified",times)
           PY
+
+  isolation1705:
+    if: github.actor == 'ericson-j-santos' && github.triggering_actor == github.actor && github.run_attempt == 1 && inputs.mode == 'isolation1705' && github.ref == 'refs/heads/repair/noteri42-far4025-rc3-13a41985' && github.repository == 'ericson-j-santos/noteri-runtime'
+    runs-on: [self-hosted, Windows, X64, noteri, reqsys-dev]
+    timeout-minutes: 22
+    env:
+      EXPECTED_WORKFLOW_SHA: ${{ inputs.expected_workflow_sha }}
+      EXPECTED_RULES_SHA: ${{ inputs.expected_rules_sha }}
+      MODE: ${{ inputs.mode }}
+      CORRELATION_ID: noteri-isolation1705-${{ github.run_id }}-${{ github.run_attempt }}
+    steps:
+      - name: Checkout exact Noteri source
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Checkout exact canonical rules source
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          repository: ericson-j-santos/chatgpt-operational-rules
+          ref: 8b1314b304b4a2f4ae1ea5d21da1f8b0225ac294
+          path: _rules
+          persist-credentials: false
+      - name: Launch reserved recovery session
+        id: session
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:GITHUB_SHA -ne $env:EXPECTED_WORKFLOW_SHA -or
+              $env:EXPECTED_RULES_SHA -ne '8b1314b304b4a2f4ae1ea5d21da1f8b0225ac294' -or
+              $env:COMPUTERNAME -ine 'Noteri' -or
+              -not $env:RUNNER_NAME.ToLowerInvariant().StartsWith('noteri')) {
+            throw 'NOTERI_GATEWAY_PIN_PREFLIGHT_IDENTITY_INVALID'
+          }
+          $rules = Join-Path $env:GITHUB_WORKSPACE '_rules'
+          if ($env:GITHUB_REF -ne 'refs/heads/repair/noteri42-far4025-rc3-13a41985') { throw 'NOTERI_DIAGNOSTIC_REF_INVALID' }
+          $syncRef = 'origin/repair/noteri42-far4025-rc3-13a41985'
+          $args = @('--policy', (Join-Path $rules 'config/command-gateway.policy.json'),
+            '--repo', $env:GITHUB_WORKSPACE, '--session-prefix', 'noteri-gateway-pins',
+            '--correlation-id', $env:CORRELATION_ID,
+            '--expected-head', $env:EXPECTED_WORKFLOW_SHA,
+            '--sync-ref', $syncRef,
+            '--require-runner-version-preflight')
+          $raw = @(& python3 -B (Join-Path $rules 'scripts/session_launcher.py') @args)
+          if ($LASTEXITCODE -ne 0 -or -not $raw) { throw 'NOTERI_GATEWAY_PIN_SESSION_BLOCKED' }
+          $session = @($raw)[-1] | ConvertFrom-Json
+          if ($session.result -ne 'SESSION_LAUNCH_OK' -or
+              $session.state_validated -ne $true -or
+              $session.head -ne $env:EXPECTED_WORKFLOW_SHA -or
+              $session.runner_version_preflight.ok -ne $true) {
+            throw 'NOTERI_GATEWAY_PIN_SESSION_INVALID'
+          }
+          "target=$($session.target_path)" | Add-Content $env:GITHUB_OUTPUT
+          "session=$($session.session_id)" | Add-Content $env:GITHUB_OUTPUT
+      - id: observed
+        name: Check disposable storage and Windows capabilities
+        if: always() && steps.session.outcome == 'success'
+        shell: powershell
+        env:
+          TARGET_PATH: ${{ steps.session.outputs.target }}
+          SESSION_ID: ${{ steps.session.outputs.session }}
+          PYTHONDONTWRITEBYTECODE: "1"
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $rules = Join-Path $env:GITHUB_WORKSPACE '_rules'
+          $argv = @('--policy',(Join-Path $rules 'config/command-gateway.policy.json'),'--correlation-id',$env:CORRELATION_ID,'run','--cwd',$env:TARGET_PATH,'--session-id',$env:SESSION_ID,'--risk','1','--timeout','310','--expected-head',$env:GITHUB_SHA,'--','python3','-B',(Join-Path $env:TARGET_PATH 'scripts/noteri_isolation1705.py'))
+          $raw = @(& python3 -B (Join-Path $rules 'scripts/command_gateway.py') @argv)
+          $rc = $LASTEXITCODE
+          $evt = @($raw)[-1] | ConvertFrom-Json
+          foreach ($line in ($evt.stdout -split "`n")) {
+            if ($line.Trim() -cmatch '^ISO1705 [a-z0-9_]+=[0-9]+$') { Write-Host $line.Trim() }
+          }
+          if ($rc -ne 0 -or $evt.result -ne 'ok' -or $evt.state_changed -ne $false -or $evt.command_exit_code -ne 0 -or $evt.correlation_id -cne $env:CORRELATION_ID) { throw 'ISO1705_READBACK_BLOCKED' }
+
+  linux1705:
+    if: github.actor == 'ericson-j-santos' && github.triggering_actor == github.actor && github.run_attempt == 1 && inputs.mode == 'isolation1705' && github.ref == 'refs/heads/repair/noteri42-far4025-rc3-13a41985' && github.repository == 'ericson-j-santos/noteri-runtime'
+    runs-on: [self-hosted, Linux, X64, far4025-independent-validator]
+    timeout-minutes: 4
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - shell: bash
+        env:
+          PIN: ${{ inputs.expected_workflow_sha }}
+        run: |
+          set -euo pipefail
+          test "$GITHUB_SHA" = "$PIN"
+          test "$RUNNER_ENVIRONMENT" = self-hosted
+          test "$RUNNER_NAME" = Noteri-linux-validate213
+          python3 -IB scripts/noteri_isolation1705.py
