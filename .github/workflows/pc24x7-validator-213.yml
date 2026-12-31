@@ -1,0 +1,61 @@
+name: PC24x7 validator 213 (noteri)
+on:
+  workflow_dispatch:
+permissions: {}
+concurrency:
+  group: register-linux-validator-213
+  cancel-in-progress: false
+jobs:
+  validator213:
+    if: github.repository == 'ericson-j-santos/noteri-runtime' && github.ref == 'refs/heads/main' && github.run_attempt == '1'
+    runs-on: [self-hosted, Windows, X64, noteri, reqsys-dev, noteri-runtime]
+    timeout-minutes: 6
+    steps:
+      - name: REGISTER_LINUX_VALIDATOR_213
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:RUNNER_NAME -cne 'Noteri-runtime' -or [Environment]::MachineName -ine 'NOTERI') {
+            throw 'validator213_wrong_host'
+          }
+          $python = Join-Path ([Environment]::GetFolderPath('ProgramFiles')) 'PC24x7\python.exe'
+          if (-not (Test-Path -LiteralPath $python -PathType Leaf)) { throw 'validator213_session_runtime_missing' }
+          @'
+          import hashlib, json, os, pathlib, socket, sys
+          def require(value):
+              if not value:
+                  raise RuntimeError("admission")
+          def run():
+              env=os.environ
+              require(os.name=="nt" and socket.gethostname().upper()=="NOTERI")
+              require(env["RUNNER_NAME"]=="Noteri-runtime" and env["GITHUB_REPOSITORY"]=="ericson-j-santos/noteri-runtime")
+              require(env["GITHUB_EVENT_NAME"]=="workflow_dispatch" and env["GITHUB_RUN_ATTEMPT"]=="1")
+              require(env["GITHUB_REF"]=="refs/heads/main" and env["GITHUB_SHA"]==env["GITHUB_WORKFLOW_SHA"])
+              revision="4e9333c80fc7ebdab7b7f43f005d022a35b88060"
+              base=pathlib.Path(sys.executable).parent
+              root=base/"releases"/revision/"scripts"
+              require(root.resolve(strict=True)==root)
+              require(hashlib.sha256((root/"desktop_control_plane_watchdog.py").read_bytes()).hexdigest()=="d5bdd839174166ed9e956fdbaac5192bca4d9e7c936700bc0a9bb488b918d048")
+              require(hashlib.sha256((root/"activate_desktop_free_control_plane.py").read_bytes()).hexdigest()=="e8c2df4a422139c4409e6001520aece9e51c4a01fc1f3ae9365382b39920ecd6")
+              require(hashlib.sha256((root/"bootstrap_dedicated_runtime_runner.py").read_bytes()).hexdigest()=="60a27f747304ff1521c47f7c1ea0d2bb3df5d91c75af12652d67a3fffb9e49c3")
+              require(hashlib.sha256((root/"desktop_control_plane_watchdog_uac_launcher.py").read_bytes()).hexdigest()=="6a378249fe9e1d7c45e336090a9285bfeb115fa80f6c1959428501a50bd3d3cb")
+              require(hashlib.sha256((root/"pc24x7_host_policy.py").read_bytes()).hexdigest()=="3d2b27dfb203d421d8b8245a4b62fa2fa1a35a48c339021d0aaad872607e7eb4")
+              # Protected installation supplies the in-memory session, never workflow inputs.
+              from pc24x7_session import open_validator213
+              sys.path.append(str(root))
+              import desktop_control_plane_watchdog as supervisor
+              import activate_desktop_free_control_plane as activation
+              for mod in (supervisor,activation):
+                  require(pathlib.Path(mod.__file__).resolve().parent==root)
+              operation="REGISTER_LINUX_VALIDATOR_213"
+              with open_validator213(operation=operation, revision=revision, run_id=env["GITHUB_RUN_ID"],
+                                     workflow_sha=env["GITHUB_WORKFLOW_SHA"]) as session:
+                  result=supervisor.windows_validator213_once(operation=operation, **session)
+                  require(result is None)
+                  print('{"state":"reservation_sent"}')
+          try:
+              run()
+          except Exception:
+              sys.exit("validator213_blocked_reconcile_before_retry")
+          '@ | & $python -IB -
+          if ($LASTEXITCODE -ne 0) { throw 'validator213_blocked_reconcile_before_retry' }
