@@ -35,6 +35,15 @@ $t=$svc.GetFolder('\Automation').GetTask('ReqSysNoteriControlPlaneWatchdog')
 $a=$t.Definition.Actions.Item(1)
 $all=$t.GetInstances(0)
 "task=$($t.State) instances=$($all.Count)"
+$cfg=$t.Definition.Settings
+"exit=$($t.LastTaskResult) limit=$($cfg.ExecutionTimeLimit.ToLower()) retry=$($cfg.RestartCount) battery=$([int]$cfg.StopIfGoingOnBatteries) idle=$([int]$cfg.RunOnlyIfIdle)"
+"last=$($t.LastRunTime.ToUniversalTime().ToString('yyyyMMddHHmmss')) history=$([int](Get-WinEvent -ListLog Microsoft-Windows-TaskScheduler/Operational).IsEnabled)"
+if($t.State -ne 4){
+ $since=$t.LastRunTime
+ foreach($log in @('Application','System','Microsoft-Windows-TaskScheduler/Operational')){
+  Get-WinEvent -FilterHashtable @{LogName=$log;StartTime=$since;EndTime=$since.AddMinutes(6)} -ErrorAction SilentlyContinue | Where-Object {$_.Id -in 41,42,1074,6008,2004 -or $_.Message -match 'python|ReqSysNoteriControlPlaneWatchdog'} | Select-Object -First 6 | ForEach-Object {"event=$($_.Id) utc=$($_.TimeCreated.ToUniversalTime().ToString('yyyyMMddHHmmss'))"}
+ }
+}
 if($t.State -ne 4 -or $all.Count -ne 1 -or $t.Definition.Actions.Count -ne 1 -or $a.Type -ne 0){exit 41}
 if($a.Arguments -ine $env:EXPECTED_ARGS -or $a.Path -notmatch '\\python(w)?\.exe$'){exit 42}
 foreach($inst in $all){
@@ -51,6 +60,7 @@ foreach($inst in $all){
     import re
     for line in result.stdout.decode(errors="ignore").splitlines():
         if re.fullmatch("[a-z0-9_ =-]{1,150}",line): print("CYCLES "+line,flush=True)
+    print('CYCLES query_exit=%d'%result.returncode,flush=True)
     check(result.returncode==0,"process_query")
     procs = [json.loads(line) for line in result.stdout.splitlines() if line.startswith(b'[')]
     print("CYCLES instances=%d pinned=%d" % (len(procs), sum(p[2] for p in procs)), flush=True)
