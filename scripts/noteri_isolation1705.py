@@ -1,54 +1,95 @@
-"""Read capabilities and exercise a new scratch overlay only."""
-import os, socket, shutil, subprocess, tempfile, hashlib
+"""Read-only, bounded search. Never launch discovered executables or modify disks."""
+import os, socket, re, stat, time, subprocess, hashlib
 from pathlib import Path
-def emit(key, value):
-    print("ISO1705 "+key+"="+str(int(value)),flush=True)
-def run(*args):
-    return subprocess.run(args, capture_output=True,timeout=20,check=True).stdout
 win=os.name=="nt"
+if (win and socket.gethostname().lower()!="noteri") or (not win and os.environ.get("RUNNER_NAME")!="Noteri-linux-validate213"): raise SystemExit(1)
+def emit(k,v):
+    print("ISO1705 %s=%s"%(k,v),flush=True)
+names={"linux1705.qcow2","qemu-system-x86_64.exe","qemu-img.exe","qemu-io.exe","qemu-system-x86_64","qemu-img","qemu-io"}
+found=set()
+running=set()
+def record(p):
+    if p.name.lower() not in names or p.is_symlink():return
+    found.add(p)
 if win:
-    if socket.gethostname().lower()!="noteri": raise SystemExit(2)
     ps=Path(os.environ["SystemRoot"])/"System32/WindowsPowerShell/v1.0/powershell.exe"
-    result=run(str(ps),"-NoProfile","-NonInteractive","-Command",r"""
-    $ErrorActionPreference='Stop'
-    $c=Get-CimInstance Win32_ComputerSystem
-    $p=Get-CimInstance Win32_Processor | Select-Object -First 1
-    [int]$c.HypervisorPresent
-    [int]$p.VirtualizationFirmwareEnabled
-    [int][bool](Get-Command Get-VM -ErrorAction SilentlyContinue)
-    [int][bool](Get-Command WindowsSandbox.exe -ErrorAction SilentlyContinue)
-    [int][bool](Get-Service vmms -ErrorAction SilentlyContinue | Where-Object Status -eq Running)
-    [int]((Get-CimInstance Win32_OperatingSystem).FreePhysicalMemory/1MB)
-    """)
-    for key,val in zip(["hypervisor","firmware","hyperv_cmd","sandbox","vmms","free_gib"],result.splitlines()):emit(key,int(val))
+    query=r"""
+    $q=@(Get-CimInstance Win32_Process -Filter "Name='qemu-system-x86_64.exe'" -ErrorAction Stop)
+    $q.Count
+    foreach($p in $q){
+      if($p.ExecutablePath){$p.ExecutablePath}
+      if($p.CommandLine -match '(?i)([a-z]:\\[^",\r\n]*?linux1705\.qcow2)'){$Matches[1]}
+    }
+    """
+    r=subprocess.run([str(ps),"-NoProfile","-NonInteractive","-Command",query],capture_output=True,timeout=20)
+    if r.returncode==0:
+        lines=r.stdout.decode(errors="ignore").splitlines()
+        emit("system_processes",int(lines[0]))
+        for line in lines[1:]:
+            if re.fullmatch(r'(?i)[a-z]:\\[^"\r\n]+',line):
+                p=Path(line)
+                if p.exists():record(p);running.add(p)
 else:
-    if os.environ.get("RUNNER_NAME")!="Noteri-linux-validate213":raise SystemExit(3)
-    emit("kvm",os.access("/dev/kvm",os.R_OK|os.W_OK))
-    emit("libvirt",os.access("/run/libvirt/libvirt-sock",os.R_OK|os.W_OK))
-    emit("wsl","microsoft" in os.uname().release.lower())
-    emit("native_pg",bool(shutil.which("pg_isready")))
-def tool(name):
-    path=shutil.which(name)
-    if win and not path:
-        exe=Path(os.environ["ProgramFiles"])/"qemu"/(name+".exe")
-        if exe.is_file():path=str(exe)
-    if path and Path(path).resolve().is_relative_to(Path.cwd().resolve()):return None
-    return path
-img,io=tool("qemu-img"),tool("qemu-io")
-emit("qemu_system",bool(tool("qemu-system-x86_64")))
-emit("qemu_img",bool(img))
-emit("qemu_io",bool(io))
-if img and io:
-    with tempfile.TemporaryDirectory(prefix="check1705-") as directory:
-        root=Path(directory)
-        base=root/"test.raw"
-        base.write_bytes(bytes(1048576))
-        before=hashlib.sha256(base.read_bytes()).digest()
-        for i in range(2):
-            disk=str(root/str(i))
-            run(img,"create","-f","qcow2","-F","raw","-b",str(base),disk)
-            run(io,"-f","qcow2","-c","read -P 0 0 4096",disk)
-            run(io,"-f","qcow2","-c","write -P 42 0 4096",disk)
-            run(io,"-f","qcow2","-c","read -P 42 0 4096",disk)
-            if hashlib.sha256(base.read_bytes()).digest()!=before:raise SystemExit(4)
-    emit("overlay_clean",not root.exists())
+    for p in Path('/proc').glob('[0-9]*/exe'):
+        try:
+            exe=p.resolve(strict=True)
+            if exe.name=='qemu-system-x86_64':
+                running.add(exe);record(exe)
+                for fd in (p.parent/'fd').iterdir():
+                    obj=fd.resolve(strict=True)
+                    if obj.name.lower()=='linux1705.qcow2':running.add(obj);record(obj)
+        except (OSError,RuntimeError):pass
+start=time.monotonic()
+errors=0
+seen=set()
+def children(p):
+    global errors
+    try:
+        with os.scandir(p) as it:
+            for e in it:
+                if e.is_dir(follow_symlinks=False):
+                    if win and e.stat(follow_symlinks=False).st_file_attributes & 1024:continue
+                    yield Path(e.path)
+                elif e.name.lower() in names:record(Path(e.path))
+    except OSError:errors+=1
+roots=[]
+drives=[Path('C:/'),Path('D:/'),Path('E:/')] if win else [Path('/mnt/c'),Path('/mnt/d'),Path('/mnt/e')]
+for d in drives:
+    if not d.is_dir():continue
+    emit('drive_'+(d.drive[0] if win else d.name).lower(),1)
+    for p in children(d):
+        if re.search('1705|reqsys|qemu|pc24|virtual|^vm|^tools|^lab',p.name,re.I):roots.append(p)
+    for u in children(d/'Users'):
+        for loc in [u,u/'AppData/Local',u/'AppData/Local/Programs',u/'AppData/Roaming',u/'Downloads',u/'scoop/apps']:
+            for p in children(loc):
+                if re.search('1705|reqsys|qemu|pc24|virtual|^vm|^tools|^lab',p.name,re.I):roots.append(p)
+    roots.extend(d/n for n in ['ProgramData','Program Files','Program Files (x86)','dev','tools','opt','Temp','ProgramData/chocolatey/lib'])
+if not win:roots.extend(map(Path,('/opt','/srv','/var/lib/libvirt','/usr/bin','/usr/local','/home')))
+skip={'.git','node_modules','windows','winsxs','cache','browser','google','mozilla','packages','credentials','secrets','vault','.ssh','.aws','logs','history','_work','venv','.venv'}
+from collections import deque
+queue=deque((p,0) for p in roots if p.is_dir())
+while queue and time.monotonic()-start<100 and len(seen)<55000:
+    p,depth=queue.popleft()
+    if p in seen or p.name.lower() in skip or p.is_symlink():continue
+    seen.add(p)
+    for c in children(p):
+        if depth<7:queue.append((c,depth+1))
+emit("directories",len(seen));emit("denied_or_missing",errors);emit("bounded",int(bool(queue)))
+emit("matches",len(found))
+for i,p in enumerate(sorted(found)[:16]):
+    prefix="item%d_"%i
+    s=str(p).replace("\\","/").lower()
+    s=re.sub(r'/(users|home)/[^/]+/',r'/\1/profile/',s)
+    emit(prefix+"path",re.sub('[^a-z0-9./:_-]','_',s)[:175])
+    emit(prefix+"active_seen",int(p in running))
+    try:
+        st=p.stat()
+        if not stat.S_ISREG(st.st_mode):continue
+        emit(prefix+"bytes",st.st_size)
+        with p.open("rb") as f:
+            header=f.read(8)
+        emit(prefix+"read",1)
+        if p.name.lower().endswith("qcow2"):
+            emit(prefix+"qcow_valid",int(header[:4]==b"QFI\xfb" and int.from_bytes(header[4:],"big") in (2,3)))
+        else:emit(prefix+"binary_header",int(header.startswith((b"MZ",b"\x7fELF"))))
+    except OSError as exc:emit(prefix+"read_error",exc.errno or 1)

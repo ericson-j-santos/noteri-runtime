@@ -2028,7 +2028,7 @@ jobs:
           "target=$($session.target_path)" | Add-Content $env:GITHUB_OUTPUT
           "session=$($session.session_id)" | Add-Content $env:GITHUB_OUTPUT
       - id: observed
-        name: Check disposable storage and Windows capabilities
+        name: Locate existing QEMU and check disk header without writes
         if: always() && steps.session.outcome == 'success'
         shell: powershell
         env:
@@ -2043,7 +2043,7 @@ jobs:
           $rc = $LASTEXITCODE
           $evt = @($raw)[-1] | ConvertFrom-Json
           foreach ($line in ($evt.stdout -split "`n")) {
-            if ($line.Trim() -cmatch '^ISO1705 [a-z0-9_]+=[0-9]+$') { Write-Host $line.Trim() }
+            if ($line.Trim() -cmatch '^ISO1705 [a-z0-9_]+=[a-z0-9_./:-]{1,175}$') { Write-Host $line.Trim() }
           }
           if ($rc -ne 0 -or $evt.result -ne 'ok' -or $evt.state_changed -ne $false -or $evt.command_exit_code -ne 0 -or $evt.correlation_id -cne $env:CORRELATION_ID) { throw 'ISO1705_READBACK_BLOCKED' }
 
