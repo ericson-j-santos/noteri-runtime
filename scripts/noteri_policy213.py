@@ -42,6 +42,36 @@ def install(path,old,new,exists):
         if os.path.exists(f.name):
             os.unlink(f.name)
 
+def access213(desktop):
+    import subprocess
+    local=Path(os.environ["LOCALAPPDATA"])
+    cli=next((q for q in (Path(r"C:\Program Files\GitHub CLI\gh.exe"),local/"Programs"/"GitHub CLI"/"gh.exe")
+              if q.is_file() and q.resolve()==q),None)
+    if cli is None:return "cli_missing"
+    env={k:v for k,v in os.environ.items() if k.upper() in
+         {"USERPROFILE","SYSTEMROOT","WINDIR","LOCALAPPDATA","APPDATA","TEMP","TMP","SYSTEMDRIVE"}}
+    env.update(GH_HOST="github.com",GH_PROMPT_DISABLED="1",GIT_TERMINAL_PROMPT="0")
+    def get(path):
+        proc=subprocess.run([str(cli),"api","--method","GET",path],stdin=subprocess.DEVNULL,
+                            capture_output=True,timeout=6,env=env)
+        return json.loads(proc.stdout) if not proc.returncode else {}
+    try:
+        user=get("user")
+        if not user.get("login"):return "no_session"
+        if user["login"].casefold()!="ericson-j-santos":return "other_account"
+        repo="repos/ericson-j-santos/reqsys-engineering-orchestrator/"
+        if desktop:
+            return "read_ok" if get(repo+"commits/"+"d23240cbd12265ddb41473ab1ee849829f6d20fe").get("sha")=="d23240cbd12265ddb41473ab1ee849829f6d20fe" else "read_denied"
+        data=get(repo+"actions/runners?per_page=100")
+        if data.get("total_count")!=len(data.get("runners",[])):return "registry_unavailable"
+        matches=[r for r in data["runners"] if r["name"]=="DESKTOP-PDQK954-orchestrator-dev"]
+        if not matches:return "not_registered"
+        if len(matches)!=1 or matches[0]["id"]==21:return "conflict"
+        if not {"self-hosted","desktop-pdqk954","orchestrator-dev"}<={l["name"] for l in matches[0]["labels"]}:return "labels_missing"
+        return "online" if matches[0]["status"]=="online" else "offline"
+    except (KeyError,ValueError,OSError,subprocess.TimeoutExpired):return "unavailable"
+
+
 def private_peer(local,remote):
     import subprocess,ipaddress
     cli=Path(r"C:\Program Files\Tailscale\tailscale.exe")
@@ -116,7 +146,7 @@ def main(create):
 
 
 
-DESKTOP_SHA="a6398fc1c1668aa2ed16b7aa91293eb3461bb30b"
+DESKTOP_SHA="0f2a4113b12be0781e4ce7937f1b85c4446c9b9a"
 REPO="ericson-j-santos/desktop-pc24x7-runtime"
 
 def verify_request(request,run,jobs,trust,hardware):
@@ -303,7 +333,7 @@ if __name__=="__main__":
                 state="blocked_"+str(int(e.code))
             except Exception as e:
                 state="blocked_"+type(e).__name__
-            print(json.dumps(dict(audit=audit,peer=peer,state=state)))
+            print(json.dumps(dict(audit=audit,peer=peer,state=state,access=access213(False))))
         else:
             main(True)
     except Exception:

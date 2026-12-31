@@ -147,6 +147,8 @@ jobs:
           $answer = $evt.stdout | ConvertFrom-Json
           if ($answer.peer -cnotmatch '^[a-z_]{4,16}$' -or $answer.state -cnotmatch '^(ok|blocked_[a-zA-Z0-9_]+)$' -or
               $answer.audit.github -cnotmatch '^[a-z_]+$') { throw 'INVALID_READBACK' }
+          if ($answer.access -cnotmatch '^[a-z_]{2,24}$') { throw 'ACCESS_INVALID' }
+          Write-Host "ACCESS213 $($answer.access)"
           Write-Host "PEER213 $($answer.peer)"
           Write-Host "POLICY213 state=$($answer.state) github=$($answer.audit.github) session=$($answer.audit.session)"
           if ($answer.state -cne 'ok' -or $answer.audit.policy -ne $true -or $answer.audit.issuer -ne $true -or $answer.audit.session -ne $false) { throw 'POLICY_INVALID' }
