@@ -6,7 +6,7 @@ on:
       scenario:
         type: choice
         default: runtime
-        options: [runtime, siiac-r2, siiac-r3, siiac-r4, siiac-r5, siiac-r51, siiac-r52, siiac-hom, siiac-hom-data]
+        options: [runtime, siiac-r2, siiac-r3, siiac-r4, siiac-r5, siiac-r51, siiac-r52, siiac-hom, siiac-hom-data, siiac-hom-five]
         description: Isolated test
 
       fixture:
@@ -259,5 +259,29 @@ jobs:
         shell: powershell
         run: |
           python -I -B scripts/rh97.py verify
+          if ($LASTEXITCODE) { throw 'readback_failed' }
+
+
+  siiac-hom-five:
+    if: inputs.scenario == 'siiac-hom-five' && github.ref == 'refs/heads/feat/siiac-r2-noteri-97'
+    runs-on: [self-hosted, Windows, X64, noteri, reqsys-dev]
+    timeout-minutes: 55
+    env:
+      FIXTURE: ${{ inputs.fixture }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: R5.2 five projections from 954
+        shell: powershell
+        run: |
+          if ($env:COMPUTERNAME -ne 'Noteri' -or (git rev-parse HEAD).Trim() -ne $env:GITHUB_SHA) { throw 'wrong_target' }
+          python -I -B scripts/rd97.py benchmark
+          if ($LASTEXITCODE) { throw 'lab_failed' }
+      - name: Separate SQL readback
+        shell: powershell
+        run: |
+          python -I -B scripts/rd97.py verify
           if ($LASTEXITCODE) { throw 'readback_failed' }
 
