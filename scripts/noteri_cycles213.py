@@ -70,7 +70,11 @@ foreach($inst in $all){
 try:
     print("CYCLES state_epoch=%d"%dt.datetime.fromisoformat(read("state")["observed_at"]).timestamp(),flush=True)
 except Exception: print("CYCLES state_missing=1",flush=True)
+print("CYCLES pending_replace=%d"%int((root/"state.json.tmp").exists()),flush=True)
 initial = observe()
+anchor = time.time()
+time.sleep(121)
+check(observe()==initial,"instance_changed")
 start = dt.datetime.now(dt.timezone.utc).timestamp()
 last = start
 events = []
@@ -90,4 +94,4 @@ while len(events) < 3 and time.monotonic() < deadline:
     last = stamp
     print("CYCLES healthy=%d stamp=%d" % (len(events),events[-1]), flush=True)
 check(len(events)==3, "timeout")
-print("CYCLES proof="+initial[0]+"_"+str(int(start*1000))+"_"+"_".join(map(str,events)))
+print("CYCLES proof="+initial[0]+"_"+str(int(anchor*1000))+"_"+str(int(start*1000))+"_"+"_".join(map(str,events)))

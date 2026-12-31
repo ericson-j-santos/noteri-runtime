@@ -1875,6 +1875,29 @@ jobs:
           }
           "target=$($session.target_path)" | Add-Content $env:GITHUB_OUTPUT
           "session=$($session.session_id)" | Add-Content $env:GITHUB_OUTPUT
+      - name: Start only verified idle task for incident 53024810956
+        if: inputs.validation_run == '53024810956' && github.sha == inputs.expected_workflow_sha
+        shell: powershell
+        env:
+          TARGET_PATH: ${{ steps.session.outputs.target }}
+          SESSION_ID: ${{ steps.session.outputs.session }}
+          VALIDATION: ${{ inputs.validation_run }}
+          PYTHONDONTWRITEBYTECODE: "1"
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:VALIDATION -cnotmatch '^[1-9][0-9]{0,17}$') { throw 'VALIDATION_RUN_REQUIRED' }
+          $rules = Join-Path $env:GITHUB_WORKSPACE '_rules/scripts'
+          $action = 'noteri.gateway.startwatch213.dev'
+          $scope = 'repo://noteri-runtime/environment/dev'
+          $ref = "issue-42-startwatch213-$($env:GITHUB_RUN_ID)-$($env:SESSION_ID)-$($env:VALIDATION)-d191e2a6"
+          $argv = @('--action-id',$action,'--scope',$scope,'--environment','dev','--repo-root',$env:TARGET_PATH,'--expected-head',$env:GITHUB_SHA,'--script','scripts/noteri_startwatch213.py','--arg=--start-existing','--expires-minutes','5','--authorization-ref',$ref,'--confirm','AUTHORIZE-SPECIFIC-RISK3-ACTION')
+          $raw = & python3 -B (Join-Path $rules 'set_owner_risk3_action.py') @argv
+          if ($LASTEXITCODE -ne 0 -or -not $raw) { throw 'BINDING_BLOCKED' }
+          $receipt = @($raw)[-1] | ConvertFrom-Json
+          if ($receipt.status -ne 'authorized' -or $receipt.git_head -ne $env:GITHUB_SHA -or $receipt.broad_development_mode_changed -ne $false) { throw 'INVALID_RECEIPT' }
+          & python3 -B (Join-Path $rules 'owner_risk3_gateway.py') --action-id $action --scope $scope --cwd $env:TARGET_PATH --timeout 280 --correlation-id $env:CORRELATION_ID
+          if ($LASTEXITCODE -ne 0) { throw 'STARTWATCH213_GATEWAY_BLOCKED' }
+          Write-Host "STARTWATCH213 authorized_run=$env:VALIDATION"
       - id: observed
         name: Observe three new supervisor events
         if: always() && steps.session.outcome == 'success'
@@ -1886,14 +1909,14 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $rules = Join-Path $env:GITHUB_WORKSPACE '_rules'
-          $argv = @('--policy',(Join-Path $rules 'config/command-gateway.policy.json'),'--correlation-id',$env:CORRELATION_ID,'run','--cwd',$env:TARGET_PATH,'--session-id',$env:SESSION_ID,'--risk','1','--timeout','145','--expected-head',$env:GITHUB_SHA,'--','python3','-B',(Join-Path $env:TARGET_PATH 'scripts/noteri_cycles213.py'))
+          $argv = @('--policy',(Join-Path $rules 'config/command-gateway.policy.json'),'--correlation-id',$env:CORRELATION_ID,'run','--cwd',$env:TARGET_PATH,'--session-id',$env:SESSION_ID,'--risk','1','--timeout','310','--expected-head',$env:GITHUB_SHA,'--','python3','-B',(Join-Path $env:TARGET_PATH 'scripts/noteri_cycles213.py'))
           $raw = @(& python3 -B (Join-Path $rules 'scripts/command_gateway.py') @argv)
           $rc = $LASTEXITCODE
           $evt = @($raw)[-1] | ConvertFrom-Json
           Write-Host "CYCLES gateway=$rc exit=$($evt.command_exit_code)"
           if ($evt.stderr -match '(FileNotFoundError|KeyError|PermissionError|TimeoutExpired|ModuleNotFoundError|ValueError|JSONDecodeError)') { Write-Host "CYCLES error=$($Matches[1])" }
           foreach ($line in ($evt.stdout -split "`n")) {
-            if ($line.Trim() -cmatch '^CYCLES proof=([a-f0-9]{64}(?:_[0-9]{13}){4})$') { "proof=$($Matches[1])" | Add-Content $env:GITHUB_OUTPUT }
+            if ($line.Trim() -cmatch '^CYCLES proof=([a-f0-9]{64}(?:_[0-9]{13}){5})$') { "proof=$($Matches[1])" | Add-Content $env:GITHUB_OUTPUT }
             if ($line.Trim() -cmatch '^CYCLES [a-z0-9_ =]{1,160}$') { Write-Host $line.Trim() }
           }
           if ($rc -ne 0 -or $evt.result -ne 'ok' -or $evt.state_changed -ne $false -or $evt.command_exit_code -ne 0 -or $evt.correlation_id -cne $env:CORRELATION_ID) { throw 'ARCHIVE213_READBACK_BLOCKED' }
@@ -1927,6 +1950,8 @@ jobs:
           digest,*times=os.environ["PROOF"].split("_")
           times=list(map(int,times))
           if digest not in {sha(data),sha(data.replace(b"\r\n",b"\n").replace(b"\n",b"\r\n"))}: raise SystemExit(1)
+          if len(times)!=5 or times[1]-times[0]<120000: raise SystemExit(5)
+          times=times[1:]
           if len(times)!=4 or not all(0<y-x<=110000 for x,y in zip(times,times[1:])): raise SystemExit(2)
           import time
           if not all(12000<=y-x<=25000 for x,y in zip(times[1:],times[2:])) or not 0<=time.time()*1000-times[-1]<900000: raise SystemExit(4)
