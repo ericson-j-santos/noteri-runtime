@@ -1,7 +1,7 @@
 import pytest
 import noteri_policy213 as n
 
-@pytest.mark.parametrize("fault",["good","wrong_host","rerun","stale","duplicate","wrong_step","foreign","machine"])
+@pytest.mark.parametrize("fault",["good","wrong_host","rerun","stale","duplicate","wrong_step","foreign","machine","other_proof"])
 def test_approval(fault,monkeypatch):
     def digest(v):
         return n.hashlib.sha256(("host-compare-213-v1|"+v).encode()).hexdigest()
@@ -9,13 +9,14 @@ def test_approval(fault,monkeypatch):
     run=dict(id=17,repository=dict(full_name=n.REPO),head_sha=n.DESKTOP_SHA,head_branch="main",
              event="workflow_dispatch",status="in_progress",run_attempt=1,workflow_id=475136604,
              actor=owner,triggering_actor=owner)
-    req=dict(run_id="17",desktop="1"*64,machine="2"*64,session_id="sid",correlation_id="cid")
+    req=dict(run_id="17",desktop="1"*64,machine="2"*64,session_id="validator213-4106da022f7d1ab598a506b0e61f7b1986a0eeb57cd97fb913e3c363ebbdca4d-"+"a"*32,correlation_id="desktop-213-17")
     trust=dict(desktop_commitment=digest(req["desktop"]),debian_commitment=digest(req["machine"]))
     monkeypatch.setattr(n,"TRANSPORT",dict(n.TRANSPORT,**trust))
     job=dict(run_id=17,name="validator213",status="in_progress",head_sha=n.DESKTOP_SHA,
              runner_name="DESKTOP-PDQK954-runtime",labels=["self-hosted"],
              steps=[dict(name=n.TRANSPORT["operation"],status="in_progress")])
     jobs=dict(total_count=1,jobs=[job])
+    if fault=="other_proof":req["session_id"]="validator213-"+"a"*64+"-"+"b"*32
     if fault=="wrong_host":job["runner_name"]="Noteri-runtime"
     if fault=="rerun":run["run_attempt"]=2
     if fault=="stale":run["head_sha"]="a"*40

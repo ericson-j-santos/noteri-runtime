@@ -231,7 +231,7 @@ def main(create):
 
 
 
-DESKTOP_SHA="2f113dbf5bba3bd5d1d757c341cc421989b3dc03"
+DESKTOP_SHA="a4e024909722018a4fcfb6121382583fd95b8883"
 REPO="ericson-j-santos/desktop-pc24x7-runtime"
 
 def verify_request(request,run,jobs,trust,hardware):
@@ -251,6 +251,10 @@ def verify_request(request,run,jobs,trust,hardware):
     for k in ("session_id","correlation_id"):
         check(isinstance(request[k],str) and 1<=len(request[k])<=128 and request[k].isascii()
               and request[k].isprintable() and request[k].strip()==request[k],94)
+    prefix="validator213-4106da022f7d1ab598a506b0e61f7b1986a0eeb57cd97fb913e3c363ebbdca4d-"
+    suffix=request["session_id"][len(prefix):]
+    check(request["session_id"].startswith(prefix) and len(suffix)==32 and all(c in "0123456789abcdef" for c in suffix)
+          and request["correlation_id"]=="desktop-213-"+rid,106)
     for k,pin in (("desktop","desktop_commitment"),("machine","debian_commitment")):
         check(hashlib.sha256(("host-compare-213-v1|"+request[k]).encode()).hexdigest()==TRANSPORT[pin],95)
     check(len({hardware,request["desktop"],request["machine"]})==3 and len(bytes.fromhex(hardware))==32,96)
