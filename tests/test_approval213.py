@@ -68,3 +68,12 @@ def test_gateway_exchange(monkeypatch,tmp_path,fault):
     else:
         with pytest.raises(SystemExit):run()
         assert not events
+
+
+@pytest.mark.parametrize("cutoff,expected",[(None,"supported"),("2026-01-01T00:00:00Z","registration_blocked"),("2027-01-01T00:00:00Z","supported"),("bad","unverified")])
+def test_registration_version(cutoff,expected):
+    from datetime import datetime,timezone
+    now=datetime(2026,12,31,tzinfo=timezone.utc)
+    data=dict(runner_version="2.338.0",registration_deprecates_at=cutoff,runtime_deprecates_at=None)
+    assert n.version_status(data,now)==expected
+    assert n.version_status({},now)=="unverified"

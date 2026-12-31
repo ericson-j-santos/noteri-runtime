@@ -42,7 +42,21 @@ def install(path,old,new,exists):
         if os.path.exists(f.name):
             os.unlink(f.name)
 
-def access213(desktop):
+def version_status(data,now):
+    from datetime import datetime
+    if data.get("runner_version")!="2.338.0":return "unverified"
+    for key in ("registration_deprecates_at","runtime_deprecates_at"):
+        if key not in data:return "unverified"
+        if data[key] is None:continue
+        try:
+            stamp=datetime.fromisoformat(data[key].replace("Z","+00:00"))
+            if stamp.tzinfo is None:return "unverified"
+            if stamp<=now:return "registration_blocked" if key.startswith("registration") else "runtime_blocked"
+        except (ValueError,TypeError,AttributeError):return "unverified"
+    return "supported"
+
+
+def access213(desktop,*,version=False):
     import subprocess
     local=Path(os.environ["LOCALAPPDATA"])
     cli=next((q for q in (Path(r"C:\Program Files\GitHub CLI\gh.exe"),local/"Programs"/"GitHub CLI"/"gh.exe")
@@ -59,6 +73,9 @@ def access213(desktop):
         user=get("user")
         if not user.get("login"):return "no_session"
         if user["login"].casefold()!="ericson-j-santos":return "other_account"
+        if version:
+            from datetime import datetime,timezone
+            return version_status(get("repos/ericson-j-santos/noteri-runtime/actions/runners/deprecations/2.338.0"),datetime.now(timezone.utc))
         repo="repos/ericson-j-santos/reqsys-engineering-orchestrator/"
         if desktop:
             return "read_ok" if get(repo+"commits/"+"d23240cbd12265ddb41473ab1ee849829f6d20fe").get("sha")=="d23240cbd12265ddb41473ab1ee849829f6d20fe" else "read_denied"
@@ -255,6 +272,7 @@ def approve_once(supervisor,stream,request,github_get,local_hardware,deadline):
     check(type(rid) is str and rid.isascii() and rid.isdecimal() and len(rid)<=20,90)
     url="repos/"+REPO+"/actions/runs/"+rid
     def validate():
+        check(access213(False,version=True)=="supported",105)
         check(read(path)==old and readiness(folder.parent)["github"]=="absent",98)
         return verify_request(request,github_get(url),github_get(url+"/attempts/1/jobs?per_page=100"),
                               old["validator213_954"],local_hardware())
@@ -403,7 +421,7 @@ if __name__=="__main__":
                 state="blocked_"+str(int(e.code))
             except Exception as e:
                 state="blocked_"+type(e).__name__
-            print(json.dumps(dict(audit=audit,peer=peer,state=state,access=access213(False))))
+            print(json.dumps(dict(audit=audit,peer=peer,state=state,access=access213(False),version=access213(False,version=True))))
         else:
             main(True)
     except Exception:
