@@ -105,7 +105,9 @@ def run():
                 print("ARCHIVE213 supervisor="+snap.source_sha+" matches="+str(same)+" admin="+str(adapter.launcher.is_admin()))
             except Exception as exc:
                 reason=str(exc) if re.fullmatch("[A-Z_]{3,55}",str(exc)) else type(exc).__name__
-                print("ARCHIVE213 supervisor_check="+reason)
+                import traceback
+                frame=traceback.extract_tb(exc.__traceback__)[-1]
+                print("ARCHIVE213 supervisor_check="+reason+" line="+str(frame.lineno)+" method="+frame.name)
                 raise SystemExit(45)
             return
         require(len(sys.argv)==3 and sys.argv[1]=="--apply-213" and re.fullmatch("[0-9]{1,18}",sys.argv[2]),46)
