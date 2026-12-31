@@ -244,7 +244,7 @@ def main(create):
 
 
 
-DESKTOP_SHA="3034014aaa6026e1a0dfe68d248344369b724ae9"
+DESKTOP_SHA="09e66b18ba9856d9925cda2b2335f4401823dc89"
 REPO="ericson-j-santos/desktop-pc24x7-runtime"
 
 def check_live213(rid,run,jobs):

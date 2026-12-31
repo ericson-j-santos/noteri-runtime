@@ -123,3 +123,24 @@ def test_window(monkeypatch,fault):
     if fault=="ok":assert check()==hashlib.sha256(b"verified-only"+nonce+body).digest()
     else:
         with pytest.raises(SystemExit):check()
+
+@pytest.mark.parametrize("fault",["ok","run","duplicate","order","closed","wrong_cert"])
+def test_paired_transport(fault):
+    import io,base64
+    from types import SimpleNamespace
+    payload=b'{"run_id":"42"}'
+    if fault=="run":payload=b'{"run_id":"43"}'
+    if fault=="duplicate":payload=b'{"run_id":"42","run_id":"42"}'
+    proc=SimpleNamespace(stdout=io.BytesIO(base64.b64encode(payload)+b"\n"),stdin=io.BytesIO(),
+                         poll=lambda:0 if fault=="closed" else None)
+    stream=n.NoteriChannel213(proc,"42")
+    def exchange():
+        if fault=="wrong_cert":stream._peer213(stream,"wrong")
+        if fault=="order":stream._frame213(stream,message={"test":True})
+        assert stream._frame213(stream)=={"run_id":"42"}
+        stream._frame213(stream,message={"result":"ok"})
+        assert stream.phase==2 and base64.b64decode(proc.stdin.getvalue())==b'{"result":"ok"}'
+    if fault=="ok":exchange()
+    else:
+        with pytest.raises(SystemExit):exchange()
+        assert not proc.stdin.getvalue()
