@@ -6,7 +6,7 @@ on:
       scenario:
         type: choice
         default: runtime
-        options: [runtime, siiac-r2, siiac-r3, siiac-r4, siiac-r5, siiac-r51, siiac-r52]
+        options: [runtime, siiac-r2, siiac-r3, siiac-r4, siiac-r5, siiac-r51, siiac-r52, siiac-hom]
         description: Isolated test
 
 permissions:
@@ -200,3 +200,36 @@ jobs:
         run: |
           python -I -B scripts/r5297.py verify
           if ($LASTEXITCODE) { throw 'readback_failed' }
+
+  siiac-hom:
+    if: inputs.scenario == 'siiac-hom' && github.ref == 'refs/heads/feat/siiac-r2-noteri-97'
+    runs-on: [self-hosted, Windows, X64, noteri, reqsys-dev]
+    timeout-minutes: 8
+    steps:
+      - name: Qualify approved lab route only
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          if ($env:COMPUTERNAME -ne 'Noteri') { throw 'wrong_target' }
+          @'
+          import pyodbc, socket, re, json
+          host='DESKTOP-PDQK954'
+          try: resolved=bool(socket.getaddrinfo(host,None))
+          except OSError: resolved=False
+          c=pyodbc.connect('DRIVER={ODBC Driver 18 for SQL Server};SERVER=lpc:.;DATABASE=SIIAC_Lab_Dest;Trusted_Connection=yes;Encrypt=yes;TrustServerCertificate=yes',timeout=8,autocommit=True)
+          c.timeout=15
+          rows=c.execute("SELECT name,data_source,is_data_access_enabled FROM sys.servers WHERE is_linked=1 AND provider='MSOLEDBSQL'").fetchall()
+          checks=c.execute("SELECT COUNT(*) FROM sys.procedures WHERE name LIKE 'SIIAC2_exec_carga_lote_R5297[_]%'").fetchone()[0]
+          links=[x for x in rows if re.split(r'[.,\\\\]',str(x[1]).upper().removeprefix('TCP:'))[0]==host and x[2]]
+          print('HOM97',json.dumps(dict(host_resolved=resolved,links=len(rows),named_954=len(links),r52=checks)))
+          if len(links)==1 and checks==3:
+              link='['+links[0][0].replace(']',']]')+']'
+              try:
+                  a=c.execute('SELECT name FROM '+link+'.master.sys.servers WHERE server_id=0').fetchone()
+                  remote=bool(a and a[0].upper().split(chr(92))[0]==host)
+                  print('HOM97 remote_identity',remote)
+                  if remote:
+                      print('HOM97 lab_ready',c.execute("SELECT COUNT(*) FROM "+link+".master.sys.databases WHERE name='SIIAC_Lab_RO'").fetchone()[0])
+              except pyodbc.Error as e: print('HOM97 refused',str(e.args[0])[:5])
+          '@ | python -I -B -
+          if ($LASTEXITCODE) { throw 'probe_failed' }
