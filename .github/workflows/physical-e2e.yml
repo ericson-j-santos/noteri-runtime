@@ -293,27 +293,36 @@ jobs:
     env:
       FIXTURE: ${{ inputs.fixture }}
     steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
-        with:
-          ref: ${{ github.sha }}
-          persist-credentials: false
-      - name: Verify isolated certificate
+      - name: Validate lab TLS
         shell: powershell
         run: |
-          if ($env:COMPUTERNAME -ne 'Noteri' -or (git rev-parse HEAD).Trim() -ne $env:GITHUB_SHA) { throw 'wrong_target' }
+          if ($env:COMPUTERNAME -ne "Noteri" -or $env:FIXTURE.Split(":")[0] -ne $env:GITHUB_SHA) { throw "target" }
           $ErrorActionPreference='Stop'
-          $parts=$env:FIXTURE.Split(':')
-          if($parts.Count -ne 2 -or $parts[0] -ne $env:GITHUB_SHA){throw 'input'}
-          $raw=[Convert]::FromBase64String($parts[1])
-          $cert=[Security.Cryptography.X509Certificates.X509Certificate2]::new($raw)
-          if($cert.HasPrivateKey -or $cert.Subject -ne 'CN=DESKTOP-PDQK954' -or $cert.NotAfter -lt (Get-Date) -or $cert.NotBefore -gt (Get-Date) -or ($cert.Extensions|Where-Object {$_.Oid.Value -eq '2.5.29.37'}).EnhancedKeyUsages.Value -notcontains '1.3.6.1.5.5.7.3.1'){throw 'certificate_invalid'}
-          $hash=[BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash($raw)).Replace('-','')
-          $dir=Join-Path $env:LOCALAPPDATA 'SIIAC97\Trust'
-          [void][IO.Directory]::CreateDirectory($dir)
-          $file=Join-Path $dir 'SIIAC97.cer'
-          if(!(Test-Path $file)){[IO.File]::WriteAllBytes($file,$raw)}
-          if((Get-FileHash $file).Hash -ne $hash){throw 'pin_conflict'}
-          $drivers=@(Get-OdbcDriver -Platform '64-bit'|Where-Object Name -like 'ODBC Driver 18*')
-          $ole=@(Get-Item "$env:SystemRoot\System32\msoledbsql*.dll" -ErrorAction SilentlyContinue|ForEach-Object {$_.VersionInfo.ProductVersion})
-          Write-Output "CERT97 sha256=$hash odbc=$($drivers.Count) ole=$($ole -join ',')"
-          python -I -B -c "import pyodbc; print('CERT97 driver',pyodbc.drivers()[-3:])"
+          @'
+          import ssl,socket,time,os,pathlib,hashlib,json
+          p=pathlib.Path(os.environ['LOCALAPPDATA'])/'SIIAC97'/'Trust'
+          f=p/'SIIAC97.cer'
+          raw=f.read_bytes()
+          pin='CF2B52CBE34BE1A59567C86CE046496421AE4A81A5FFA148E1830DABEAEA9D64'
+          assert hashlib.sha256(raw).hexdigest().upper()==pin
+          host='DESKTOP-PDQK954'
+          ctx=ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+          ctx.load_verify_locations(cadata=raw)
+          for i in range(12):
+           try:
+            sock=socket.create_connection((host,49797),timeout=5)
+            break
+           except OSError:time.sleep(3)
+          else:raise RuntimeError('route')
+          with ctx.wrap_socket(sock,server_hostname=host) as t:
+           assert t.getpeercert(True)==raw
+           t.sendall(b'a')
+           assert t.recv(1)==b'b'
+           print('CERT97 pin_verified=1 hostname_verified=1 roundtrip=1',t.version())
+          cfg=dict(host=host,ServerCertificate=str(f),Encrypt='Strict',sha256=pin)
+          out=p/'SIIAC97.json'
+          if not out.exists():out.write_text(json.dumps(cfg),encoding='utf8')
+          assert json.loads(out.read_text(encoding='utf8'))==cfg
+          print('CERT97 strict_profile=1')
+          '@ | python -I -B -
+          if($LASTEXITCODE){throw 'proof_failed'}
