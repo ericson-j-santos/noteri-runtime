@@ -8,7 +8,7 @@ import socket
 import time
 import subprocess
 
-PIN = "d191e2a645717a6c4ebbfdf0ed8c35e26f1a0711"
+PIN = "0ffc674c005ab9118668ab7ae55955b047c15d54"
 root = Path(os.environ["LOCALAPPDATA"]) / "ReqSys" / "NoteriControlPlaneWatchdog"
 script = root / "releases" / PIN / "scripts" / "noteri_control_plane_watchdog.py"
 

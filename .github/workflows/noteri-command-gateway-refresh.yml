@@ -185,6 +185,13 @@ jobs:
           ref: 3bf75512ec2bfcd9d4d0337ff8e05e30899576d9
           path: _candidate
           persist-credentials: false
+      - name: Load immutable supervisor source
+        if: inputs.mode == 'supervisor213'
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          ref: 0ffc674c005ab9118668ab7ae55955b047c15d54
+          path: _release42
+          persist-credentials: false
       - name: Launch reserved recovery session
         id: session
         shell: powershell
@@ -1779,6 +1786,14 @@ jobs:
           python3 -ISB -m unittest discover -v -s tests -p test_recovery213_controller.py
           python3 -ISB -m unittest discover -v -s tests -p test_supervisor42.py
           python3 -ISB - <<'PY'
+          import runpy,sys
+          sys.path.insert(0,'.')
+          for name,fn in runpy.run_path('tests/test_watchdog_transient_42.py').items():
+              if name.startswith("test_"):
+                  fn()
+                  print(name,"passed")
+          PY
+          python3 -ISB - <<'PY'
           import ast,pathlib
           source=pathlib.Path("scripts/noteri_archive213.py").read_text()
           tree=ast.parse(source)
@@ -1815,8 +1830,8 @@ jobs:
           data=pathlib.Path("scripts/noteri_control_plane_watchdog.py").read_bytes()
           sha=lambda b:hashlib.sha256(b).hexdigest()
           match=os.environ["OBSERVED"] in {sha(data),sha(data.replace(b"\r\n",b"\n").replace(b"\n",b"\r\n"))}
-          print("SUPERVISOR954 content_match="+str(match)+" version_match="+str(os.environ["VERSION"]==os.environ["GITHUB_SHA"]))
-          if not match or os.environ["VERSION"]!=os.environ["GITHUB_SHA"]: raise SystemExit(1)
+          print("SUPERVISOR954 content_match="+str(match)+" version_match="+str(os.environ["VERSION"]=="0ffc674c005ab9118668ab7ae55955b047c15d54"))
+          if not match or os.environ["VERSION"]!="0ffc674c005ab9118668ab7ae55955b047c15d54": raise SystemExit(1)
           PY
 
   cycles213:
@@ -1875,6 +1890,29 @@ jobs:
           }
           "target=$($session.target_path)" | Add-Content $env:GITHUB_OUTPUT
           "session=$($session.session_id)" | Add-Content $env:GITHUB_OUTPUT
+      - name: Start only verified idle task for incident 53025411013
+        if: inputs.validation_run == '53025411013' && github.sha == inputs.expected_workflow_sha
+        shell: powershell
+        env:
+          TARGET_PATH: ${{ steps.session.outputs.target }}
+          SESSION_ID: ${{ steps.session.outputs.session }}
+          VALIDATION: ${{ inputs.validation_run }}
+          PYTHONDONTWRITEBYTECODE: "1"
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:VALIDATION -cnotmatch '^[1-9][0-9]{0,17}$') { throw 'VALIDATION_RUN_REQUIRED' }
+          $rules = Join-Path $env:GITHUB_WORKSPACE '_rules/scripts'
+          $action = 'noteri.gateway.startwatch213.dev'
+          $scope = 'repo://noteri-runtime/environment/dev'
+          $ref = "issue-42-startwatch213-$($env:GITHUB_RUN_ID)-$($env:SESSION_ID)-$($env:VALIDATION)-0ffc674c"
+          $argv = @('--action-id',$action,'--scope',$scope,'--environment','dev','--repo-root',$env:TARGET_PATH,'--expected-head',$env:GITHUB_SHA,'--script','scripts/noteri_startwatch213.py','--arg=--start-existing','--expires-minutes','5','--authorization-ref',$ref,'--confirm','AUTHORIZE-SPECIFIC-RISK3-ACTION')
+          $raw = & python3 -B (Join-Path $rules 'set_owner_risk3_action.py') @argv
+          if ($LASTEXITCODE -ne 0 -or -not $raw) { throw 'BINDING_BLOCKED' }
+          $receipt = @($raw)[-1] | ConvertFrom-Json
+          if ($receipt.status -ne 'authorized' -or $receipt.git_head -ne $env:GITHUB_SHA -or $receipt.broad_development_mode_changed -ne $false) { throw 'INVALID_RECEIPT' }
+          & python3 -B (Join-Path $rules 'owner_risk3_gateway.py') --action-id $action --scope $scope --cwd $env:TARGET_PATH --timeout 280 --correlation-id $env:CORRELATION_ID
+          if ($LASTEXITCODE -ne 0) { throw 'STARTWATCH213_GATEWAY_BLOCKED' }
+          Write-Host "STARTWATCH213 authorized_run=$env:VALIDATION"
       - id: observed
         name: Observe three new supervisor events
         if: always() && steps.session.outcome == 'success'
@@ -1906,7 +1944,7 @@ jobs:
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
         with:
-          ref: d191e2a645717a6c4ebbfdf0ed8c35e26f1a0711
+          ref: 0ffc674c005ab9118668ab7ae55955b047c15d54
           persist-credentials: false
       - name: Compare Windows observation against Git on 954
         shell: bash
@@ -1916,12 +1954,12 @@ jobs:
           set -euo pipefail
           test "$RUNNER_NAME" = Noteri-linux-validate213
           test "$RUNNER_ENVIRONMENT" = self-hosted
-          test "$(git rev-parse HEAD)" = "d191e2a645717a6c4ebbfdf0ed8c35e26f1a0711"
+          test "$(git rev-parse HEAD)" = "0ffc674c005ab9118668ab7ae55955b047c15d54"
           python3 -IB - <<'PY'
           import os, hashlib, pathlib
           data=pathlib.Path("scripts/noteri_control_plane_watchdog.py").read_bytes()
           sha=lambda b:hashlib.sha256(b).hexdigest()
-          if "98903a22246c90f1f68d8ce99d063bffe1946cbb9babf8ca7f822390e5631107" not in {sha(data),sha(data.replace(b"\r\n",b"\n").replace(b"\n",b"\r\n"))}: raise SystemExit(3)
+          if "d36cd44462162d099aae4bf5b7d3bf5755b6200d0293622145ecd03190e93248" not in {sha(data),sha(data.replace(b"\r\n",b"\n").replace(b"\n",b"\r\n"))}: raise SystemExit(3)
           print("LINUX954 pinned supervisor content verified")
           if not os.environ["PROOF"]: raise SystemExit("CYCLES954 unavailable")
           digest,*times=os.environ["PROOF"].split("_")

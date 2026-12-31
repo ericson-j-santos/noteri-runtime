@@ -92,8 +92,8 @@ def elevate(work,head,corr,check):
     from ctypes import wintypes
     import noteri_watchdog_transactional_upgrade as wd
     snap,exe,console=read_supervisor(work)
-    old="cc06e6530ca57058db22651ac75d623f6ec921c1"
-    prev="090728ba5f52360654cacac6bf44366fb6e03c7016ddea763ce62c425c2f76a0"
+    old="d191e2a645717a6c4ebbfdf0ed8c35e26f1a0711"
+    prev="98903a22246c90f1f68d8ce99d063bffe1946cbb9babf8ca7f822390e5631107"
     require(console and snap.source_sha==old and snap.release_digest==prev,61)
     require(exe.is_absolute() and exe.name.lower() in ("python.exe","pythonw.exe") and exe.is_file(),62)
     require(subprocess.run([str(exe),"-IB","-c","import win32com.client"],capture_output=True,timeout=12).returncode==0,63)
@@ -234,7 +234,13 @@ def run():
         if upgrade:
             def check():
                 require(inspect(rec)==(False,evidence) and auth.verify_session_grant(*scope,DIGEST,tid,action="upgrade-supervisor-213"),69)
-            elevate(work,head,corr,check)
+            release=root/"_release42"
+            pin="0ffc674c005ab9118668ab7ae55955b047c15d54"
+            require(subprocess.check_output(["git","-C",str(release),"rev-parse","HEAD"]).decode().strip()==pin,81)
+            for name in ("noteri_control_plane_watchdog","noteri_control_plane_watchdog_uac_launcher","noteri_watchdog_transactional_upgrade"):
+                path="scripts/"+name+".py"
+                require((work/path).read_bytes().replace(b"\r\n",b"\n")== (release/path).read_bytes().replace(b"\r\n",b"\n"),82)
+            elevate(release,pin,corr,check)
             return
         if live:
             result=m.governed_recovery_213(repo,head,rid,1,rec,auth)

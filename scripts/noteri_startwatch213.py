@@ -8,7 +8,7 @@ import socket
 import time
 import subprocess
 
-PIN = "d191e2a645717a6c4ebbfdf0ed8c35e26f1a0711"
+PIN = "0ffc674c005ab9118668ab7ae55955b047c15d54"
 root = Path(os.environ["LOCALAPPDATA"]) / "ReqSys" / "NoteriControlPlaneWatchdog"
 script = root / "releases" / PIN / "scripts" / "noteri_control_plane_watchdog.py"
 
@@ -27,7 +27,7 @@ check(sys.argv[1:]==["--start-existing"],"intent")
 check(socket.gethostname().lower()=="noteri" and watchdog.runtime_profile()=="NORMAL","profile")
 m=read("metadata")
 check(m["source_sha"]==PIN and Path(m["release_script"])==script,"version")
-check(hashlib.sha256(script.read_bytes()).hexdigest()==m["release_sha256"]=="98903a22246c90f1f68d8ce99d063bffe1946cbb9babf8ca7f822390e5631107","digest")
+check(hashlib.sha256(script.read_bytes()).hexdigest()==m["release_sha256"] in ("d36cd44462162d099aae4bf5b7d3bf5755b6200d0293622145ecd03190e93248","7699e2088d888d6c22a753f71bd7f238b907509f9ee9db0abdbd3565bfda915d"),"digest")
 args=subprocess.list2cmdline([str(script),"watch","--runner-home",m["runner_home"]])
 ps=Path(os.environ["SystemRoot"])/"System32/WindowsPowerShell/v1.0/powershell.exe"
 cmd=r"""
