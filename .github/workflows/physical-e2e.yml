@@ -303,18 +303,29 @@ jobs:
            $k=[Security.Cryptography.CngKey]::Create([Security.Cryptography.CngAlgorithm]::ECDiffieHellmanP256,$name97)
           }else{$k=[Security.Cryptography.CngKey]::Open($name97)}
           $ec=[Security.Cryptography.ECDiffieHellmanCng]::new($k)
-          Write-Output ('CERT97 pub='+[Convert]::ToBase64String($ec.PublicKey.ToByteArray()))
+          $pub=[Security.Cryptography.ECDiffieHellmanCngPublicKey]::FromByteArray([Convert]::FromBase64String('RUNLMSAAAADALV0+Dj62wMALT9PHw3mgxvBNtPoIdaASQzzTMVADaT6Kr243tHr0xiRfs/UJv27J6lINjwZp/6UtizeyJjEl'),[Security.Cryptography.CngKeyBlobFormat]::EccPublicBlob)
+          $ec.KeyDerivationFunction=[Security.Cryptography.ECDiffieHellmanKeyDerivationFunction]::Hash
+          $ec.HashAlgorithm=[Security.Cryptography.CngAlgorithm]::Sha256
+          $pw='Aa7!'+[Convert]::ToBase64String($ec.DeriveKeyMaterial($pub))
           $cn=[System.Data.SqlClient.SqlConnection]::new('Server=lpc:.;Database=SIIAC_Lab_Dest;Integrated Security=true;Connect Timeout=30')
           $cn.Open()
           function Query97([string]$sql){$q=$cn.CreateCommand();$q.CommandTimeout=180;$q.CommandText=$sql;return $q.ExecuteScalar()}
           
-          $v=Query97 "SELECT CONCAT(IS_SRVROLEMEMBER('sysadmin'),' link=',(SELECT COUNT(*) FROM sys.servers WHERE name='R52_954'),' space=',(SELECT MIN(available_bytes)/1048576 FROM sys.database_files f CROSS APPLY sys.dm_os_volume_stats(DB_ID(),f.file_id)),' local=',CONVERT(varchar(40),SERVERPROPERTY('ProductVersion')))"
-          Write-Output "CERT97 admin=$v"
-          $pin=Join-Path $env:LOCALAPPDATA 'SIIAC97\Trust\SIIAC97.cer'
-          if((Get-FileHash $pin).Hash -ne 'CF2B52CBE34BE1A59567C86CE046496421AE4A81A5FFA148E1830DABEAEA9D64'){throw 'pin'}
-          $dst=Join-Path $env:ProgramData 'SIIAC97'
-          [void][IO.Directory]::CreateDirectory($dst)
-          $file=Join-Path $dst 'SIIAC97.cer'
-          if(!(Test-Path $file)){[IO.File]::Copy($pin,$file)}
-          if((Get-FileHash $file).Hash -ne (Get-FileHash $pin).Hash){throw 'file'}
-          Write-Output "CERT97 pin=1 ole19=$(Test-Path Registry::HKEY_CLASSES_ROOT\MSOLEDBSQL19)"
+          $path=Join-Path $env:ProgramData 'SIIAC97\SIIAC97.cer'
+          if((Get-FileHash $path).Hash -ne 'CF2B52CBE34BE1A59567C86CE046496421AE4A81A5FFA148E1830DABEAEA9D64'){throw 'pin'}
+          $prov="Encrypt=Strict;ServerCertificate=$path;"
+          $q=$cn.CreateCommand()
+          $q.CommandText="DECLARE @me sysname=ORIGINAL_LOGIN();
+          IF NOT EXISTS(SELECT 1 FROM sys.servers WHERE name='R52_954')
+          BEGIN
+           EXEC master.dbo.sp_addlinkedserver @server='R52_954',@srvproduct='',@provider='MSOLEDBSQL19',@datasrc='tcp:DESKTOP-PDQK954,49797',@provstr=@pr,@catalog='SIIAC_Lab_RO';
+           EXEC master.dbo.sp_droplinkedsrvlogin 'R52_954',NULL;
+          END;
+          IF NOT EXISTS(SELECT 1 FROM sys.servers WHERE name='R52_954' AND data_source='tcp:DESKTOP-PDQK954,49797' AND provider_string=@pr AND catalog='SIIAC_Lab_RO') THROW 51881,'drift',1;
+          IF EXISTS(SELECT 1 FROM sys.linked_logins l JOIN sys.servers s ON s.server_id=l.server_id WHERE s.name='R52_954' AND l.local_principal_id<>SUSER_ID()) THROW 51882,'mapping',1;
+          EXEC master.dbo.sp_addlinkedsrvlogin 'R52_954','false',@me,'R52_Reader97',@p;"
+          [void]$q.Parameters.AddWithValue('@p',$pw)
+          [void]$q.Parameters.AddWithValue('@pr',$prov)
+          try{[void]$q.ExecuteNonQuery()}catch{Write-Output "CERT97 config_error=$($_.Exception.InnerException.Number)";throw 'link'}
+          try{$n=Query97 "SELECT n FROM OPENQUERY(R52_954,'SELECT COUNT_BIG(*) n FROM dbo.R97Source')";Write-Output "CERT97 remote=$n"}catch{Write-Output "CERT97 read_error=$($_.Exception.InnerException.Message)";throw 'read'}
+          $cn.Close()
