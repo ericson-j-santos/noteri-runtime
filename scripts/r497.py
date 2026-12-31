@@ -103,12 +103,26 @@ def validate(c,size):
     require(m==[(i,size,TOTAL,size*2,p if i*size<=INTERRUPT else q) for i in range(1,TOTAL//size+1)],'markers')
     require([tuple(x) for x in c.execute(f'SELECT lote,erro FROM {t}auditoria')]==[(INTERRUPT//size+1,-97)],'audit')
     # Every in-range ID must occur, with all six columns and the exact frequency.
-    check=tuple(c.execute(f"""SELECT COUNT(*),SUM(cnt),SUM(bad),MIN(contrato),MAX(contrato),
-    SUM(CASE WHEN cnt=CASE WHEN contrato%2=0 THEN 3 ELSE 1 END THEN 0 ELSE 1 END)
-    FROM (SELECT contrato,COUNT(*) cnt,SUM(CASE WHEN motivo=contrato%7 AND tipo=1 AND ano=2026 AND unidade=contrato%11 AND
-    ((contrato%3=0 AND detalhe IS NULL) OR (contrato%3<>0 AND detalhe=8)) THEN 0 ELSE 1 END) bad
-    FROM {t}dados GROUP BY contrato) g OPTION(MAXDOP 2)""").fetchone())
-    require(check==(TOTAL,TOTAL*2,0,1,TOTAL,0),'content')
+    # Stream each row without a large server-side sort or memory grant.
+    c.timeout=420
+    started=clock()
+    freq=bytearray(TOTAL+1)
+    rows=0
+    cur=c.execute(f'SELECT contrato,motivo,tipo,ano,unidade,detalhe FROM {t}dados')
+    while True:
+        batch=cur.fetchmany(8192)
+        if not batch: break
+        for i,motivo,tipo,ano,unidade,detalhe in batch:
+            if not (1<=i<=TOTAL and motivo==i%7 and tipo==1 and ano==2026 and unidade==i%11 and detalhe==(None if i%3==0 else 8)):
+                raise RuntimeError('content')
+            freq[i]+=1
+        rows+=len(batch)
+    cur.close()
+    missing=sum(max(0,(1 if i%2 else 3)-freq[i]) for i in range(1,TOTAL+1))
+    excess=rows-2*TOTAL+missing
+    check=(TOTAL-freq.count(0)+1,rows,missing,excess)
+    emit(seconds_read=round(clock()-started,4),size=size,counts=check)
+    require(check==(TOTAL,TOTAL*2,0,0),'content')
     emit(validated=size,counts=check,pids=[p,q])
     return r
 def rank(x):
@@ -131,5 +145,5 @@ def main(mode):
 if __name__=='__main__':
     try: main(sys.argv[1])
     except Exception as e:
-        emit(error=type(e).__name__,reason=str(e) if isinstance(e,RuntimeError) else '',codes=re.findall(r'\(([0-9]+)\)',str(e))[:5],line=sys.exc_info()[2].tb_next.tb_lineno if sys.exc_info()[2].tb_next else 0)
+        emit(error=type(e).__name__,state=str(e.args[0])[:5] if e.args else "",reason=str(e) if isinstance(e,RuntimeError) else '',codes=re.findall(r'\(([0-9]+)\)',str(e))[:5],line=sys.exc_info()[2].tb_next.tb_lineno if sys.exc_info()[2].tb_next else 0)
         sys.exit(1)
