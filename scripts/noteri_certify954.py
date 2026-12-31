@@ -108,6 +108,9 @@ def run(args):
     command = ("$create=$true\n" if create else "$create=$false\n") + PS
     proc = subprocess.run([str(shell), "-NoProfile", "-Command", command],
                           capture_output=True, timeout=330 if create else 20)
+    if proc.returncode == 53 and not create:
+        print(json.dumps({"absent":True}))
+        return 0
     if proc.returncode:
         return proc.returncode if 21 <= proc.returncode <= 55 else 28
     data = json.loads(proc.stdout)
@@ -122,5 +125,7 @@ def run(args):
 if __name__ == "__main__":
     try:
         sys.exit(run(sys.argv[1:]))
+    except subprocess.TimeoutExpired:
+        sys.exit(56)
     except Exception:
         sys.exit(30)
