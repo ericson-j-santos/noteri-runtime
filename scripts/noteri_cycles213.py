@@ -33,23 +33,27 @@ $svc=New-Object -ComObject Schedule.Service
 $svc.Connect()
 $t=$svc.GetFolder('\Automation').GetTask('ReqSysNoteriControlPlaneWatchdog')
 $a=$t.Definition.Actions.Item(1)
-"task=$($t.State) result=$($t.LastTaskResult) last=$($t.LastRunTime.ToUniversalTime().ToString('yyyyMMddHHmmss')) pinned=$([int]$a.Arguments.ToLowerInvariant().Contains($env:SUPERVISOR_PATH.ToLowerInvariant())) instances=$($t.GetInstances(0).Count)"
-try {
- $log='Microsoft-Windows-TaskScheduler/Operational'
- "history_enabled=$([int](Get-WinEvent -ListLog $log).IsEnabled)"
- Get-WinEvent -LogName $log -FilterXPath "*[EventData[Data[@Name='TaskName']='\Automation\ReqSysNoteriControlPlaneWatchdog']]" -MaxEvents 5 -ErrorAction SilentlyContinue | ForEach-Object { "event=$($_.Id) utc=$($_.TimeCreated.ToUniversalTime().ToString('yyyyMMddHHmmss'))" }
-} catch { "history_unavailable=1" }
-Get-CimInstance Win32_Process -Filter "Name='python.exe' OR Name='pythonw.exe' OR Name='python3.exe'" | Where-Object { $_.CommandLine -match 'noteri_control_plane_watchdog\.py' -and $_.CommandLine -match '\bwatch\b' } | ForEach-Object {
-  @($_.ProcessId,$_.CreationDate.Ticks,($_.CommandLine.ToLowerInvariant().Contains($env:SUPERVISOR_PATH.ToLowerInvariant()))) | ConvertTo-Json -Compress
+$all=$t.GetInstances(0)
+"task=$($t.State) instances=$($all.Count)"
+if($t.State -ne 4 -or $all.Count -ne 1 -or $t.Definition.Actions.Count -ne 1 -or $a.Type -ne 0){exit 41}
+if($a.Arguments -ine $env:EXPECTED_ARGS -or $a.Path -notmatch '\\python(w)?\.exe$'){exit 42}
+foreach($inst in $all){
+ $inst.Refresh()
+ $engine=[int]$inst.EnginePID
+ $guid=([guid]$inst.InstanceGuid).ToString('N')
+ "engine=$engine instance=$guid"
+ if($engine -le 0 -or $inst.State -ne 4 -or $inst.Path -ine $t.Path -or $guid -eq '00000000000000000000000000000000'){exit 43}
+ $null=Get-Process -Id $engine -ErrorAction Stop
+ @($engine,$guid,$true) | ConvertTo-Json -Compress
 }
 """
-    result = subprocess.run([str(ps),"-NoProfile","-NonInteractive","-Command",query],env=dict(os.environ,SUPERVISOR_PATH=str(script)),capture_output=True,timeout=20)
+    result = subprocess.run([str(ps),"-NoProfile","-NonInteractive","-Command",query],env=dict(os.environ,EXPECTED_ARGS=subprocess.list2cmdline([str(script),"watch","--runner-home",meta["runner_home"]])),capture_output=True,timeout=20)
     import re
     for line in result.stdout.decode(errors="ignore").splitlines():
         if re.fullmatch("[a-z0-9_ =-]{1,150}",line): print("CYCLES "+line,flush=True)
     check(result.returncode==0,"process_query")
     procs = [json.loads(line) for line in result.stdout.splitlines() if line.startswith(b'[')]
-    print("CYCLES watchers=%d pinned=%d" % (len(procs), sum(p[2] for p in procs)), flush=True)
+    print("CYCLES instances=%d pinned=%d" % (len(procs), sum(p[2] for p in procs)), flush=True)
     check(len(procs) == 1 and procs[0][2], "active_version")
     return digest, procs[0]
 
@@ -71,6 +75,7 @@ while len(events) < 3 and time.monotonic() < deadline:
     check(all(s[k] is True for k in ("ok","runner_running_before","runner_running_after")), "health")
     check(all(s[k] is False for k in ("runner_start_attempted","runner_started","reboot_performed","production_touched")), "activity")
     check(0 <= time.time()-stamp < 5 and observe()==initial, "continuity")
+    check(not events or 12 <= stamp-last <= 25,"cadence")
     events.append(int(stamp*1000))
     last = stamp
     print("CYCLES healthy=%d stamp=%d" % (len(events),events[-1]), flush=True)
