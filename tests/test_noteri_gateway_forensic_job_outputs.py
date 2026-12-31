@@ -132,12 +132,12 @@ def test_divergent_file_is_visible_in_sanitized_readback(tmp_path):
     assert persisted["recovery_authorized"] is False
 
 
-def test_ci_has_two_real_hosted_jobs_and_negative_controls():
+def test_ci_has_two_isolated_jobs_and_negative_controls():
     source = (WORKFLOW.parent / "ci.yml").read_text(encoding="utf-8")
     spec = yaml.safe_load(source)["jobs"]
     a, b = spec["forensic_synthetic_windows"], spec["forensic_synthetic_linux"]
-    assert a["runs-on"] == "windows-latest"
-    assert b["runs-on"] == "ubuntu-latest"
+    assert a["runs-on"] == ["self-hosted", "Windows", "X64", "isolated-ci"]
+    assert b["runs-on"] == ["self-hosted", "Linux", "X64", "isolated-ci"]
     assert b["needs"] == "forensic_synthetic_windows"
     assert a["outputs"]["receipt_b64"] == "${{ steps.produce.outputs.receipt_b64 }}"
     assert a["outputs"]["receipt_sha256"] == "${{ steps.produce.outputs.receipt_sha256 }}"

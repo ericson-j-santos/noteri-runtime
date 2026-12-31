@@ -18,7 +18,7 @@ jobs:
   not_applicable:
     name: Non-PR source / not applicable
     if: github.event.workflow_run.event != 'pull_request'
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, Linux, X64, isolated-ci, independent-validator]
     steps:
       - name: Record bounded non-PR outcome
         run: >-
@@ -29,7 +29,7 @@ jobs:
   producer:
     name: SHA-bound evidence producer
     if: github.event.workflow_run.event == 'pull_request'
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, Linux, X64, isolated-ci, independent-validator]
     outputs:
       receipt_b64: ${{ steps.receipt.outputs.receipt_b64 }}
       receipt_sha256: ${{ steps.receipt.outputs.receipt_sha256 }}
@@ -138,7 +138,7 @@ jobs:
     name: Independent readback / SHA-bound evidence
     needs: producer
     if: github.event.workflow_run.event == 'pull_request' && needs.producer.result == 'success'
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, Linux, X64, isolated-ci, independent-validator]
     steps:
       - name: Re-read source and sealed receipt
         uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd

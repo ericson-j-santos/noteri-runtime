@@ -11,7 +11,8 @@ permissions:
 
 jobs:
   tests:
-    runs-on: ubuntu-latest
+    if: github.repository == 'ericson-j-santos/noteri-runtime' && github.actor == 'ericson-j-santos' && github.triggering_actor == github.actor && (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: [self-hosted, Linux, X64, isolated-ci]
     timeout-minutes: 10
     env:
       EVALUATED_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
@@ -38,7 +39,8 @@ jobs:
 
   sql_admin_windows_contract:
     name: SQL admin guard / Win32 contract (not Noteri)
-    runs-on: windows-latest
+    if: github.repository == 'ericson-j-santos/noteri-runtime' && github.actor == 'ericson-j-santos' && github.triggering_actor == github.actor && (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: [self-hosted, Windows, X64, isolated-ci]
     timeout-minutes: 10
     env:
       EVALUATED_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
@@ -64,11 +66,11 @@ jobs:
       - name: Validate Windows ACL API and SQL admin guards (no elevation or SQL)
         run: |
           python -m pytest -q tests/test_noteri_sql_admin_bundle_gate.py tests/test_noteri_sql_admin_errorlog_read.py tests/test_noteri_sql_certificate_errorlog.py
-      - name: Testar supressão do CMD e perfil ESTUDO no Windows hospedado
+      - name: Testar supressão do CMD e perfil ESTUDO no Windows isolado
         run: python -m pytest -q tests/test_noteri_control_plane_fallback.py
       - name: Validate eventlog parser in Windows PowerShell 5.1
         run: python -m pytest -q tests/test_noteri_sql_application_eventlog_workflow_powershell.py -k windows_powershell_51
-      - name: Test real forensic receipt encoding in hosted Windows PowerShell 5.1
+      - name: Test real forensic receipt encoding in isolated Windows PowerShell 5.1
         run: python -m pytest -q tests/test_noteri_gateway_forensic_job_outputs_windows.py
       - name: Test real Worker Pool plan receipt projection in Windows PowerShell 5.1
         run: python -m pytest -q tests/test_noteri_worker_pool_native_plan_workflow_windows.py
@@ -77,7 +79,8 @@ jobs:
 
   forensic_synthetic_windows:
     name: Synthetic forensic receipt / Windows producer
-    runs-on: windows-latest
+    if: github.repository == 'ericson-j-santos/noteri-runtime' && github.actor == 'ericson-j-santos' && github.triggering_actor == github.actor && (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: [self-hosted, Windows, X64, isolated-ci]
     timeout-minutes: 4
     env:
       EVALUATED_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
@@ -126,7 +129,8 @@ jobs:
   forensic_synthetic_linux:
     name: Synthetic forensic receipt / cross-runner readback
     needs: forensic_synthetic_windows
-    runs-on: ubuntu-latest
+    if: github.repository == 'ericson-j-santos/noteri-runtime' && github.actor == 'ericson-j-santos' && github.triggering_actor == github.actor && (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: [self-hosted, Linux, X64, isolated-ci]
     timeout-minutes: 4
     env:
       RECEIPT_B64: ${{ needs.forensic_synthetic_windows.outputs.receipt_b64 }}

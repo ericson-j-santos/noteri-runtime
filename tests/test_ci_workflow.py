@@ -18,3 +18,15 @@ def test_ci_binds_tests_to_exact_head_and_immutable_actions() -> None:
     assert 'test "$observed" = "$EVALUATED_SHA"' in raw
     assert "actions/checkout@v4" not in raw
     assert "actions/setup-python@v5" not in raw
+
+def test_automatic_validation_uses_only_isolated_runners():
+    import yaml
+    ci = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]
+    for job in ci.values():
+        assert job["runs-on"] in (["self-hosted", os, "X64", "isolated-ci"] for os in ("Windows", "Linux"))
+        assert "github.event.pull_request.head.repo.full_name == github.repository" in job["if"]
+        assert "github.actor == 'ericson-j-santos'" in job["if"]
+    validator = WORKFLOW.with_name("independent-pr-validator.yml")
+    jobs = yaml.safe_load(validator.read_text(encoding="utf-8"))["jobs"]
+    for job in jobs.values():
+        assert job["runs-on"] == ["self-hosted", "Linux", "X64", "isolated-ci", "independent-validator"]
