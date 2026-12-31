@@ -8,7 +8,7 @@ on:
         required: true
         default: preflight
         type: choice
-        options: [archive213, inspect213, link213, readlink213, preflight, update, diagnose, validate213, identity213, ca213, public213, certify954, inspect954, server213, readserver213, debian213, readdebian213, transport213, readtransport213, issuer213, readissuer213, policy213, readpolicy213, write213]
+        options: [supervisor213, archive213, inspect213, link213, readlink213, preflight, update, diagnose, validate213, identity213, ca213, public213, certify954, inspect954, server213, readserver213, debian213, readdebian213, transport213, readtransport213, issuer213, readissuer213, policy213, readpolicy213, write213]
       validation_run:
         description: Completed independent Linux run for this exact revision
         required: false
@@ -156,7 +156,7 @@ jobs:
     outputs:
       observed: ${{ steps.observed.outputs.digest }}
       version: ${{ steps.observed.outputs.version }}
-    if: github.actor == 'ericson-j-santos' && github.triggering_actor == github.actor && github.run_attempt == 1 && (inputs.mode == 'archive213' || inputs.mode == 'inspect213') && github.ref == 'refs/heads/repair/noteri42-far4025-rc3-13a41985' && github.repository == 'ericson-j-santos/noteri-runtime'
+    if: github.actor == 'ericson-j-santos' && github.triggering_actor == github.actor && github.run_attempt == 1 && (inputs.mode == 'archive213' || inputs.mode == 'inspect213' || inputs.mode == 'supervisor213') && github.ref == 'refs/heads/repair/noteri42-far4025-rc3-13a41985' && github.repository == 'ericson-j-santos/noteri-runtime'
     runs-on: [self-hosted, Windows, X64, noteri, reqsys-dev]
     timeout-minutes: 22
     env:
@@ -239,6 +239,29 @@ jobs:
           & python3 -B (Join-Path $rules 'owner_risk3_gateway.py') --action-id $action --scope $scope --cwd $env:TARGET_PATH --timeout 280 --correlation-id $env:CORRELATION_ID
           if ($LASTEXITCODE -ne 0) { throw 'ARCHIVE213_GATEWAY_BLOCKED' }
           Write-Host "ARCHIVE213 authorized_run=$env:VALIDATION"
+      - name: Update existing supervisor only after validated archive and local UAC
+        if: inputs.mode == 'supervisor213'
+        shell: powershell
+        env:
+          TARGET_PATH: ${{ steps.session.outputs.target }}
+          SESSION_ID: ${{ steps.session.outputs.session }}
+          VALIDATION: ${{ inputs.validation_run }}
+          PYTHONDONTWRITEBYTECODE: "1"
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:VALIDATION -cnotmatch '^[1-9][0-9]{0,17}$') { throw 'VALIDATION_RUN_REQUIRED' }
+          $rules = Join-Path $env:GITHUB_WORKSPACE '_rules/scripts'
+          $action = 'noteri.gateway.supervisor213.dev'
+          $scope = 'repo://noteri-runtime/environment/dev'
+          $ref = "issue-42-supervisor213-$($env:GITHUB_RUN_ID)-$($env:SESSION_ID)-$($env:VALIDATION)-39cb29a91878e3fe747c80c460c79cc56c73e61d14734e4847604a08b867396e"
+          $argv = @('--action-id',$action,'--scope',$scope,'--environment','dev','--repo-root',$env:TARGET_PATH,'--expected-head',$env:GITHUB_SHA,'--script','scripts/noteri_archive213.py','--arg=--upgrade-only',"--arg=$env:VALIDATION",'--expires-minutes','5','--authorization-ref',$ref,'--confirm','AUTHORIZE-SPECIFIC-RISK3-ACTION')
+          $raw = & python3 -B (Join-Path $rules 'set_owner_risk3_action.py') @argv
+          if ($LASTEXITCODE -ne 0 -or -not $raw) { throw 'BINDING_BLOCKED' }
+          $receipt = @($raw)[-1] | ConvertFrom-Json
+          if ($receipt.status -ne 'authorized' -or $receipt.git_head -ne $env:GITHUB_SHA -or $receipt.broad_development_mode_changed -ne $false) { throw 'INVALID_RECEIPT' }
+          & python3 -B (Join-Path $rules 'owner_risk3_gateway.py') --action-id $action --scope $scope --cwd $env:TARGET_PATH --timeout 280 --correlation-id $env:CORRELATION_ID
+          if ($LASTEXITCODE -ne 0) { throw 'SUPERVISOR213_GATEWAY_BLOCKED' }
+          Write-Host "SUPERVISOR213 authorized_run=$env:VALIDATION"
       - id: observed
         name: Reread journal and supervisor separately without write authority
         if: always() && steps.session.outcome == 'success'
@@ -1754,10 +1777,21 @@ jobs:
           python3 -IB -c "import runpy,pathlib; runpy.run_path('scripts/noteri_gateway_refresh.py')['verify_recovery_files'](pathlib.Path('_candidate').resolve())"
           python3 -IB -m unittest discover -s _candidate/tests -p test_recover_noteri_gateway_journal.py
           python3 -ISB -m unittest discover -v -s tests -p test_recovery213_controller.py
+          python3 -ISB - <<'PY'
+          import ast,pathlib
+          source=pathlib.Path("scripts/noteri_archive213.py").read_text()
+          tree=ast.parse(source)
+          for value in ast.walk(tree):
+              if isinstance(value,ast.Constant) and isinstance(value.value,str) and 'import sys,os,time,hashlib,types' in value.value:
+                  compile(value.value,'elevated','exec')
+          assert "require(not live" in source and "upgrade-supervisor-213" in source
+          adapter=pathlib.Path("scripts/noteri_watchdog_transactional_upgrade.py").read_text()
+          assert '0x04 | 0x10 | 0x20' in adapter and 'DeleteTask(' not in adapter
+          PY
 
   verify-supervisor954:
     needs: archive213
-    if: inputs.mode == 'inspect213' && needs.archive213.result == 'success'
+    if: always() && (inputs.mode == 'inspect213' || inputs.mode == 'supervisor213') && needs.archive213.outputs.observed != ''
     runs-on: [self-hosted, Linux, X64, far4025-independent-validator]
     timeout-minutes: 5
     steps:

@@ -756,7 +756,9 @@ class RecoveryAuthority213:
                         and step.get("conclusion") == "success" and step.get("status") == "completed"
                         for step in job.get("steps", [])))
 
-    def verify_session_grant(self, repo, sha, run, attempt, revision, binding, digest, transaction):
+    def verify_session_grant(self, repo, sha, run, attempt, revision, binding, digest, transaction, *, action="archive-journal-213"):
+        if action not in ("archive-journal-213","upgrade-supervisor-213"):
+            return False
         scope = (repo, sha, run, attempt, revision, binding)
         if (digest != RECOVERY_FILES["recover_noteri_gateway_journal.py"]
                 or not re.fullmatch("[0-9a-f]{32}", transaction)
@@ -768,7 +770,7 @@ class RecoveryAuthority213:
                 or Path(session["reserved_worktree"]).resolve(strict=True) != self.worktree.resolve(strict=True)):
             return False
         return self.verify_write_receipt(
-            action="archive-journal-213", host="Noteri", session_id=self.session_id,
+            action=action, host="Noteri", session_id=self.session_id,
             repository=repo, source_sha=sha, run_id=run, attempt=attempt,
             recovery_revision=revision, binding=binding, recovery_digest=digest,
             transaction_id=transaction, validation_run=self.validation_run,

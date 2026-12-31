@@ -85,6 +85,94 @@ $t=$s.GetFolder('\Automation').GetTask('ReqSysNoteriControlPlaneWatchdog')
     same=snap.release_digest==watchdog._hash(adapter.source.read_bytes())
     print("ARCHIVE213 supervisor="+snap.source_sha+" matches="+str(same),flush=True)
 
+    return snap,exe,sid.value>0 and sid.value==console
+
+def elevate(work,head,corr,check):
+    import ctypes,time,secrets,base64
+    from ctypes import wintypes
+    import noteri_watchdog_transactional_upgrade as wd
+    snap,exe,console=read_supervisor(work)
+    old="cc06e6530ca57058db22651ac75d623f6ec921c1"
+    prev="090728ba5f52360654cacac6bf44366fb6e03c7016ddea763ce62c425c2f76a0"
+    require(console and snap.source_sha==old and snap.release_digest==prev,61)
+    require(exe.is_absolute() and exe.name.lower() in ("python.exe","pythonw.exe") and exe.is_file(),62)
+    require(subprocess.run([str(exe),"-IB","-c","import win32com.client"],capture_output=True,timeout=12).returncode==0,63)
+    files={}
+    for name in ("noteri_control_plane_watchdog","noteri_control_plane_watchdog_uac_launcher","noteri_watchdog_transactional_upgrade"):
+        path="scripts/"+name+".py"
+        blob=subprocess.check_output(["git","-C",str(work),"cat-file","blob",head+":"+path])
+        data=(work/path).read_bytes()
+        require(data.replace(b"\r\n",b"\n")==blob.replace(b"\r\n",b"\n"),64)
+        files[name]=hashlib.sha256(data).hexdigest()
+    req=[old,prev,head,files["noteri_control_plane_watchdog"],corr]
+    check()
+    k=ctypes.WinDLL("kernel32",use_last_error=True)
+    k.CreateEventW.restype=wintypes.HANDLE
+    k.CreateEventW.argtypes=[ctypes.c_void_p,wintypes.BOOL,wintypes.BOOL,wintypes.LPCWSTR]
+    k.SetEvent.argtypes=[wintypes.HANDLE]
+    k.CloseHandle.argtypes=[wintypes.HANDLE]
+    k.WaitForSingleObject.argtypes=[wintypes.HANDLE,wintypes.DWORD]
+    nonce="Local\\Noteri42_"+secrets.token_hex(24)
+    events=[]
+    try:
+        for suffix in ("ready","grant"):
+            h=k.CreateEventW(None,True,False,nonce+suffix)
+            require(h and ctypes.get_last_error()!=183,65)
+            events.append(h)
+        payload=repr((str(work),files,req,nonce,time.time()+145,str(Path.home())))
+        child="root,files,req,nonce,until,home="+payload+"\n"+r"""
+import sys,os,time,hashlib,types,ctypes,win32event,win32api
+from pathlib import Path
+def need(ok,n):
+    if not ok:sys.exit(n)
+need(ctypes.windll.shell32.IsUserAnAdmin() and str(Path.home())==home,71)
+os.environ["PATH"]=r"C:\Program Files\Git\cmd;C:\Windows\System32;C:\Windows"
+root=Path(root)
+for name,digest in files.items():
+    p=root/"scripts"/(name+".py")
+    data=p.read_bytes()
+    need(hashlib.sha256(data).hexdigest()==digest,72)
+    mod=types.ModuleType(name)
+    mod.__file__=str(p)
+    sys.modules[name]=mod
+    exec(compile(data,str(p),"exec"),mod.__dict__)
+import noteri_watchdog_transactional_upgrade as wd
+request=wd.Request(*req)
+def verify(item):
+    need(item==request and time.time()<until,73)
+    grant=win32event.OpenEvent(0x100000,False,nonce+"grant")
+    ready=win32event.OpenEvent(2,False,nonce+"ready")
+    win32event.SetEvent(ready)
+    return win32event.WaitForSingleObject(grant,30000)==0 and time.time()<until
+try:
+    result=wd.governed_launch(root,request,verify)
+    need(result.get("installation_verified") is True,74)
+except Exception as exc:
+    import traceback
+    frame=traceback.extract_tb(exc.__traceback__)[-1]
+    sys.exit(1000+frame.lineno)
+"""
+        code=base64.b64encode(child.encode()).decode()
+        args=subprocess.list2cmdline(["-IB","-c","import base64;exec(base64.b64decode('"+code+"'))"])
+        ps=Path(r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe")
+        env=dict(os.environ,NOTERI_EXE=str(exe),NOTERI_ARGS=args)
+        cmd="$ErrorActionPreference='Stop';$p=Start-Process -Verb RunAs -FilePath $env:NOTERI_EXE -ArgumentList $env:NOTERI_ARGS -WorkingDirectory 'C:\\Windows\\System32' -Wait -PassThru;exit $p.ExitCode"
+        p=subprocess.Popen([str(ps),"-NoProfile","-NonInteractive","-Command",cmd],env=env,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+        end=time.monotonic()+110
+        while time.monotonic()<end:
+            if p.poll() is not None:raise SystemExit(2000+abs(p.returncode)%5000)
+            if k.WaitForSingleObject(events[0],500)==0:break
+        else:raise SystemExit(66)
+        check()
+        require(k.SetEvent(events[1]),67)
+        rc=p.wait(timeout=75)
+        if rc:raise SystemExit(2000+abs(rc)%5000)
+        after,_,_=read_supervisor(work)
+        require(after.source_sha==head and after.release_digest==req[3],68)
+    finally:
+        for h in events:k.CloseHandle(h)
+
+
 def run():
     require(os.name=="nt" and socket.gethostname().casefold()=="noteri" and ENV["RUNNER_NAME"]=="Noteri-runtime"
         and ENV["GITHUB_REPOSITORY"]==m.EXPECTED_WORKFLOW_REPOSITORY and ENV["GITHUB_REF"]=="refs/heads/"+REF
@@ -118,25 +206,35 @@ def run():
             print("ARCHIVE213 journal="+("present" if live else "archived")+" files=7 binding=39cb29a9")
             read_supervisor(work)
             return
-        require(len(sys.argv)==3 and sys.argv[1]=="--apply-213" and re.fullmatch("[0-9]{1,18}",sys.argv[2]),46)
+        upgrade=sys.argv[1:2]==["--upgrade-only"]
+        if upgrade:
+            require(not live and ENV.get("MODE")=="supervisor213",60)
+        require(len(sys.argv)==3 and (upgrade or sys.argv[1]=="--apply-213") and re.fullmatch("[0-9]{1,18}",sys.argv[2]),46)
         validation=int(sys.argv[2])
         scope=(repo,head,rid,1,m.RECOVERY_REV,m.RECOVERY_BINDING)
+        action_id="noteri.gateway.supervisor213.dev" if upgrade else ACTION
         def authorized(**kw):
-            expected=dict(action="archive-journal-213",host="Noteri",session_id=sid,repository=repo,source_sha=head,
+            expected=dict(action="upgrade-supervisor-213" if upgrade else "archive-journal-213",host="Noteri",session_id=sid,repository=repo,source_sha=head,
                 run_id=rid,attempt=1,recovery_revision=m.RECOVERY_REV,binding=m.RECOVERY_BINDING,recovery_digest=DIGEST,
                 transaction_id=tid,validation_run=validation,validator_id=22)
             require(kw==expected,47)
             session()
-            a=risk.load_local_config(risk.default_config_path())["actions"][ACTION]
-            command=risk.validate_action(ACTION,SCOPE,a)
+            a=risk.load_local_config(risk.default_config_path())["actions"][action_id]
+            command=risk.validate_action(action_id,SCOPE,a)
             ref=f"issue-42-archive213-{rid}-{sid}-{validation}-{m.RECOVERY_BINDING}"
+            if upgrade:ref=ref.replace("issue-42-archive213-","issue-42-supervisor213-")
             require(a["environment"]=="dev" and risk.validate_explicit_binding(a,work)["git_head"]==head
-                and command==[sys.executable,str(Path(__file__).resolve()),"--apply-213",str(validation)]
+                and command==[sys.executable,str(Path(__file__).resolve()),sys.argv[1],str(validation)]
                 and a["authorization_ref_sha256"]==hashlib.sha256(ref.encode()).hexdigest()
                 and a["script_sha256"]==risk.sha256_file(Path(__file__)),48)
             return True
         auth=m.RecoveryAuthority213(cg,policy,sid,work,get,validation,22,authorized)
         require(auth.verify_independent_run(*scope),49)
+        if upgrade:
+            def check():
+                require(inspect(rec)==(False,evidence) and auth.verify_session_grant(*scope,DIGEST,tid,action="upgrade-supervisor-213"),69)
+            elevate(work,head,corr,check)
+            return
         if live:
             result=m.governed_recovery_213(repo,head,rid,1,rec,auth)
             require(result["recovery_archive_present"] and not result["journal_present"]
