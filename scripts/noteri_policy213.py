@@ -75,8 +75,12 @@ def access213(desktop):
 def link_probe(folder,create):
     import base64,ssl,subprocess,tempfile,hashlib
     server=True
-    status,pair=private_link("Noteri","DESKTOP-PDQK954") if server else private_link("DESKTOP-PDQK954","Noteri")
-    if not pair:raise SystemExit(111)
+    import time
+    for attempt in range(4):
+        status,pair=private_link("Noteri","DESKTOP-PDQK954") if server else private_link("DESKTOP-PDQK954","Noteri")
+        if pair or status!="unresolved":break
+        time.sleep(2)
+    if not pair:raise SystemExit({"unresolved":121,"ambiguous":122,"rejected":123,"wrong_host":124}.get(status,111))
     dest=folder/"private-link213.json"
     expected=dict(noteri_endpoint=dict(address=pair[0 if server else 1],port=49213,server_name="noteri.pc24x7.internal"),
                   peer=pair[1],role="server" if server else "client",route=status)
@@ -122,7 +126,8 @@ def private_link(local,remote):
     def names(host):
         return {ipaddress.IPv4Address(i[4][0]) for i in socket.getaddrinfo(host,None,socket.AF_INET,socket.SOCK_STREAM)}
     try:
-        peer=names(remote)
+        try:peer=names(remote)
+        except socket.gaierror:peer=names(remote+".local")
         own=names(local)
         if len(peer)!=1:return "ambiguous",None
         dest,=peer
@@ -209,7 +214,7 @@ def main(create):
 
 
 
-DESKTOP_SHA="77143d0eba3c395c24a936915c59aad56a20a3b7"
+DESKTOP_SHA="81f106503ddea8f93b65d19b4a4434774cb0442f"
 REPO="ericson-j-santos/desktop-pc24x7-runtime"
 
 def verify_request(request,run,jobs,trust,hardware):
