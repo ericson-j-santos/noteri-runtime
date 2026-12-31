@@ -297,13 +297,15 @@ jobs:
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
-      - name: Check private lab transport
+      - name: R5.2 log guard from 954
         shell: powershell
         run: |
           if ($env:COMPUTERNAME -ne 'Noteri' -or (git rev-parse HEAD).Trim() -ne $env:GITHUB_SHA) { throw 'wrong_target' }
-          $peers=@()
-          try { $peers=@([Net.Dns]::GetHostAddresses('DESKTOP-PDQK954')|Where-Object AddressFamily -eq 'InterNetwork') } catch {}
-          $private=@($peers|Where-Object {$_.IPAddressToString -match '^(10\.|192\.168\.|172\.(1[6-9]|2[0-9]|3[01])\.)'})
-          $profiles=@(Get-NetConnectionProfile|Where-Object NetworkCategory -eq Private)
-          Write-Output "HOM97 found=$($peers.Count) private=$($private.Count) trusted_profiles=$($profiles.Count)"
-          python -I -B -c "import importlib.util as u;print('HOM97 crypto_available',u.find_spec('cryptography') is not None)"
+          python -I -B scripts/rl97.py benchmark
+          if ($LASTEXITCODE) { throw 'lab_failed' }
+      - name: Separate SQL readback
+        shell: powershell
+        run: |
+          python -I -B scripts/rl97.py verify
+          if ($LASTEXITCODE) { throw 'readback_failed' }
+
