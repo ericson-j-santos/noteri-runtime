@@ -40,6 +40,22 @@ def marks(c):return [tuple(x) for x in c.execute('SELECT * FROM dbo.'+TAG+'_marc
 def execute(c,pos,pause):
     c.execute('EXEC '+PROC+' ?,?,?,?,?,?',pos,int(pause),*LIMITS).close()
 def worker(c,mode):
+    paused=-1
+    for attempt in range(5):
+        try:
+            return cycle(c,mode)
+        except Exception as exc:
+            if '51212' not in str(exc) or c.execute('SELECT @@TRANCOUNT').fetchone()[0]:raise
+            pos=last(c)
+            wait=c.execute("SELECT log_reuse_wait_desc FROM sys.databases WHERE database_id=DB_ID()").fetchone()[0]
+            emit(log_hold=pos,wait=wait,usage=sample(c))
+            if pos==paused or wait not in ('NOTHING','CHECKPOINT','OLDEST_PAGE'): raise
+            paused=pos
+            c.execute('CHECKPOINT').close()
+            c.execute('DROP TABLE #fonte')
+            emit(after_checkpoint=sample(c))
+    raise RuntimeError('hold_limit')
+def cycle(c,mode):
     c.execute('CREATE TABLE #fonte(seq int PRIMARY KEY,f01 nvarchar(256),f02 date,f03 nvarchar(256),f04 nvarchar(256),f05 nvarchar(256),f06 nvarchar(256),f07 nvarchar(256),f08 nvarchar(256),f09 nvarchar(256),f10 bit,f11 bit,f12 nvarchar(256),f13 nvarchar(256),f14 nvarchar(256),f15 nvarchar(256),f16 nvarchar(256),f17 nvarchar(256),f18 nvarchar(256))')
     pos=last(c)
     # Keep the control loop local to SQL Server; every procedure call commits independently.
@@ -52,12 +68,15 @@ def bench(c):
     if prev:
         emit(reused=json.loads(prev[0]))
         return
-    require(last(c)==0,'incomplete')
+    origin=last(c)
+    prior=marks(c)
+    emit(resuming=origin,previous=len(prior),log_wait=c.execute('SELECT log_reuse_wait_desc FROM sys.databases WHERE database_id=DB_ID()').fetchone()[0])
+    require(origin<TOTAL,'incomplete')
     emit(recovery=c.execute("SELECT recovery_model_desc FROM sys.databases WHERE database_id=DB_ID()").fetchone()[0],baseline=sample(c))
     test=marks(c)
     c.execute("CREATE TABLE #fonte(seq int PRIMARY KEY,f01 nvarchar(256),f02 date,f03 nvarchar(256),f04 nvarchar(256),f05 nvarchar(256),f06 nvarchar(256),f07 nvarchar(256),f08 nvarchar(256),f09 nvarchar(256),f10 bit,f11 bit,f12 nvarchar(256),f13 nvarchar(256),f14 nvarchar(256),f15 nvarchar(256),f16 nvarchar(256),f17 nvarchar(256),f18 nvarchar(256))")
     try:
-        c.execute('EXEC '+PROC+' @ultimo=0,@logMaxPct=1,@reserveMB=4096,@retries=0').close()
+        c.execute('EXEC '+PROC+' @ultimo=?,@logMaxPct=1,@reserveMB=4096,@retries=0',origin).close()
         raise RuntimeError('guard_missing')
     except Exception as err:
         require('51212' in str(err),'guard_error')
@@ -82,16 +101,17 @@ def bench(c):
         return child.pid
     start=now()
     fresh=last(c)==0
-    first=launch('interrupt') if fresh else marks(c)[0][11]
-    require(last(c)==INTERRUPT,'rollback')
+    first=launch('interrupt') if origin<=INTERRUPT else marks(c)[0][11]
+    require(last(c)==max(origin,INTERRUPT),'rollback')
     for name,n in zip(('p1','p2','c','m','a'),(404000,400000,262500,600000,80000)):
-        require(c.execute('SELECT COUNT(*) FROM dbo.RL97_'+name).fetchone()[0]==n,'rollback_count')
+        if origin<=INTERRUPT: require(c.execute('SELECT COUNT(*) FROM dbo.RL97_'+name).fetchone()[0]==n,'rollback_count')
     c.execute('IF NOT EXISTS(SELECT 1 FROM dbo.'+TAG+'_auditoria WHERE erro=-97) INSERT dbo.'+TAG+'_auditoria VALUES(?,-97,SYSUTCDATETIME())',INTERRUPT)
     split=now()
     second=launch('resume')
     end=now()
     samples.append(sample(c))
-    result=dict(seconds=round(end-start,4),resume=round(end-split,4),initial=samples[0],peak=list(map(max,zip(*samples))),final=samples[-1],samples=len(samples),pids=[first,second],fresh=fresh,limits=LIMITS,sha=os.environ['GITHUB_SHA'])
+    require(marks(c)[:len(prior)]==prior,'prior_changed')
+    result=dict(origin=origin,prior_pids=list(set(row[11] for row in prior)),seconds=round(end-start,4),resume=round(end-split,4),initial=samples[0],peak=list(map(max,zip(*samples))),final=samples[-1],samples=len(samples),pids=[first,second],fresh=fresh,limits=LIMITS,sha=os.environ['GITHUB_SHA'])
     emit(measured=result)
     before=marks(c)
     require(last(c)==TOTAL,'incomplete')
@@ -118,7 +138,7 @@ def verify(c):
     data=marks(c)
     for start,stop,size,nxt,stable,rows,mem,pressure,log,ms,reason,pid,ts in data:
         limit=INTERRUPT if end<INTERRUPT else TOTAL
-        require(start==end+1 and stop==min(limit,end+size,(end//25000+1)*25000) and size==expected and rows>0 and pid==(a if end<INTERRUPT else b),'range')
+        require(start==end+1 and stop==min(limit,end+size,(end//25000+1)*25000) and size==expected and rows>0 and (pid in result['prior_pids'] if end<result['origin'] else pid==(a if end<INTERRUPT else b)),'range')
         expected,ok,mask=decide(size,ok,mem,pressure,log,ms)
         require((nxt,stable,reason)==(expected,ok,mask),'decision')
         counts[size]+=1
