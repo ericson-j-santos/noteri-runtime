@@ -54,6 +54,30 @@ def inspect(rec):
         require(rec._inspect_213(root,current)==evidence and Path(evidence.archive)==archive,39)
         return live,evidence
 
+
+def read_supervisor(work):
+    import noteri_watchdog_transactional_upgrade as watchdog
+    class ReadOnlyTask(watchdog.WindowsAdapter):
+        def _task(self):
+            from types import SimpleNamespace
+            ps=Path(r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe")
+            cmd=r"""
+$ErrorActionPreference='Stop'
+$s=New-Object -ComObject Schedule.Service
+$s.Connect()
+$t=$s.GetFolder('\Automation').GetTask('ReqSysNoteriControlPlaneWatchdog')
+[Console]::Write([Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($t.Xml)))
+"""
+            import base64
+            out=subprocess.run([str(ps),"-NoProfile","-NonInteractive","-Command",cmd],
+                stdin=subprocess.DEVNULL,capture_output=True,check=True,timeout=15)
+            return SimpleNamespace(Xml=base64.b64decode(out.stdout.strip(),validate=True).decode("utf8"))
+    adapter=ReadOnlyTask(work)
+    print("ARCHIVE213 admin="+str(adapter.launcher.is_admin()),flush=True)
+    snap=adapter.inspect()
+    same=snap.release_digest==watchdog._hash(adapter.source.read_bytes())
+    print("ARCHIVE213 supervisor="+snap.source_sha+" matches="+str(same),flush=True)
+
 def run():
     require(os.name=="nt" and socket.gethostname().casefold()=="noteri" and ENV["RUNNER_NAME"]=="Noteri-runtime"
         and ENV["GITHUB_REPOSITORY"]==m.EXPECTED_WORKFLOW_REPOSITORY and ENV["GITHUB_REF"]=="refs/heads/"+REF
@@ -81,34 +105,11 @@ def run():
     session()
     with tempfile.TemporaryDirectory() as directory:
         rec=candidate(Path(directory).resolve(),root/"_candidate")
-        try:
-            live,evidence=inspect(rec)
-            tid=evidence.transaction_id
-        except Exception:
-            if sys.argv[1:]==["--readback"]:
-                import noteri_watchdog_transactional_upgrade as watchdog
-                try:
-                    adapter=watchdog.WindowsAdapter(work)
-                    snap=adapter.inspect()
-                    same=snap.release_digest==watchdog._hash(adapter.source.read_bytes())
-                    print("ARCHIVE213 supervisor="+snap.source_sha+" matches="+str(same)+" admin="+str(adapter.launcher.is_admin()))
-                except Exception as err:
-                    print("ARCHIVE213 supervisor_check="+type(err).__name__)
-            raise
+        live,evidence=inspect(rec)
+        tid=evidence.transaction_id
         if sys.argv[1:]==["--readback"]:
             print("ARCHIVE213 journal="+("present" if live else "archived")+" files=7 binding=39cb29a9")
-            import noteri_watchdog_transactional_upgrade as watchdog
-            try:
-                adapter=watchdog.WindowsAdapter(work)
-                snap=adapter.inspect()
-                same=snap.release_digest==watchdog._hash(adapter.source.read_bytes())
-                print("ARCHIVE213 supervisor="+snap.source_sha+" matches="+str(same)+" admin="+str(adapter.launcher.is_admin()))
-            except Exception as exc:
-                reason=str(exc) if re.fullmatch("[A-Z_]{3,55}",str(exc)) else type(exc).__name__
-                import traceback
-                frame=traceback.extract_tb(exc.__traceback__)[-1]
-                print("ARCHIVE213 supervisor_check="+reason+" line="+str(frame.lineno)+" method="+frame.name)
-                raise SystemExit(45)
+            read_supervisor(work)
             return
         require(len(sys.argv)==3 and sys.argv[1]=="--apply-213" and re.fullmatch("[0-9]{1,18}",sys.argv[2]),46)
         validation=int(sys.argv[2])
