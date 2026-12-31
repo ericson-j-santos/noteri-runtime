@@ -81,8 +81,20 @@ def run():
     session()
     with tempfile.TemporaryDirectory() as directory:
         rec=candidate(Path(directory).resolve(),root/"_candidate")
-        live,evidence=inspect(rec)
-        tid=evidence.transaction_id
+        try:
+            live,evidence=inspect(rec)
+            tid=evidence.transaction_id
+        except Exception:
+            if sys.argv[1:]==["--readback"]:
+                import noteri_watchdog_transactional_upgrade as watchdog
+                try:
+                    adapter=watchdog.WindowsAdapter(work)
+                    snap=adapter.inspect()
+                    same=snap.release_digest==watchdog._hash(adapter.source.read_bytes())
+                    print("ARCHIVE213 supervisor="+snap.source_sha+" matches="+str(same)+" admin="+str(adapter.launcher.is_admin()))
+                except Exception as err:
+                    print("ARCHIVE213 supervisor_check="+type(err).__name__)
+            raise
         if sys.argv[1:]==["--readback"]:
             print("ARCHIVE213 journal="+("present" if live else "archived")+" files=7 binding=39cb29a9")
             import noteri_watchdog_transactional_upgrade as watchdog
@@ -140,4 +152,8 @@ if __name__=="__main__":
         reason=str(exc)
         if not re.fullmatch("[A-Z_0-9]{3,55}",reason):reason=type(exc).__name__
         print("ARCHIVE213 blocked="+reason,flush=True)
-        sys.exit(54)
+        import traceback
+        frame=traceback.extract_tb(exc.__traceback__)[-1]
+        modules=["noteri_archive213","noteri_gateway_refresh","recover_noteri_gateway_journal","noteri_watchdog_transactional_upgrade","owner_risk3_gateway"]
+        name=Path(frame.filename).stem
+        sys.exit((modules.index(name)+1)*10000+frame.lineno if name in modules else 54)

@@ -179,7 +179,7 @@ jobs:
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
         with:
           repository: ericson-j-santos/chatgpt-operational-rules
-          ref: cc85a6935ca073d768efa3e4b29e901925572165
+          ref: e8b996621a3262fd619049af28d27669d149fbda
           path: _candidate
           persist-credentials: false
       - name: Launch reserved recovery session
@@ -1732,7 +1732,7 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
         with:
           repository: ericson-j-santos/chatgpt-operational-rules
-          ref: cc85a6935ca073d768efa3e4b29e901925572165
+          ref: e8b996621a3262fd619049af28d27669d149fbda
           path: _candidate
           persist-credentials: false
       - name: Verify recovery and controller in isolation
@@ -1743,8 +1743,8 @@ jobs:
           test "$(uname -s)" = Linux
           test "$RUNNER_NAME" = Noteri-linux-validate213
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git -C _candidate rev-parse HEAD)" = cc85a6935ca073d768efa3e4b29e901925572165
-          echo 'a9da1e5a879164fcd7ae995dfb9d1dfbe0245029746623d4eb4ceea675a1d40b  _candidate/tests/test_recover_noteri_gateway_journal.py' | sha256sum -c -
+          test "$(git -C _candidate rev-parse HEAD)" = e8b996621a3262fd619049af28d27669d149fbda
+          echo '2e210c1eea09cbec26eb58c95425d8f6f1e8a7851836a3f6c407b26af83c319a  _candidate/tests/test_recover_noteri_gateway_journal.py' | sha256sum -c -
           python3 -IB -c "import runpy,pathlib; runpy.run_path('scripts/noteri_gateway_refresh.py')['verify_recovery_files'](pathlib.Path('_candidate').resolve())"
           python3 -IB -m unittest discover -s _candidate/tests -p test_recover_noteri_gateway_journal.py
           python3 -ISB -m unittest discover -v -s tests -p test_recovery213_controller.py

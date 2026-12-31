@@ -700,10 +700,10 @@ def write_run_receipt(
     return bound
 
 
-RECOVERY_REV = "cc85a6935ca073d768efa3e4b29e901925572165"
+RECOVERY_REV = "e8b996621a3262fd619049af28d27669d149fbda"
 RECOVERY_BINDING = "39cb29a91878e3fe747c80c460c79cc56c73e61d14734e4847604a08b867396e"
 RECOVERY_FILES = {
-    "recover_noteri_gateway_journal.py": "477510c50b4dfc49e23c9e76642dcd032255c2fe3a3116000adb1a862285724a",
+    "recover_noteri_gateway_journal.py": "338bf4d6ac697e4d4bdb235dae27405e5c7e7c13c145d3046a0132d1e1118fed",
     "install_command_gateway_host.py": "8e0f02904631431858d3fec1f70aceb12f35bad4306e70a2101768e4cb84eb25",
     "update_command_gateway_host.py": "cd2d698a097d0f7e78c38e77f7258b33f82e0127e1392c4de9eba2152380f30d",
 }
