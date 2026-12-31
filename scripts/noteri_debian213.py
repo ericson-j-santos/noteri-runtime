@@ -104,7 +104,41 @@ def mode(args):
     raise ValueError()
 
 
+TRANSPORT={"version":1,"host":"DESKTOP-PDQK954","operation":"REGISTER_LINUX_VALIDATOR_213","ca_sha256":"2bf9d853c1a076e0c7f279f3e1bb113c958054dbd12d0c85155ba8eef83f4e3b","desktop_tls_sha256":"ac9c4b24088dee6534591cea6bfc183e689e5d336889d357d2c431d4be628f09","noteri_tls_sha256":"504aa2aa7727435e9fb1e818744c1b064e5f25efc1280d16e1a6400ca65e52d6","guest_tls_sha256":"e2bf1526ee58d5f90a7a96cc910009a5e0ae47ba831eaac79abd7a8eb10b313c","guest_public_key":"j/fA75suLvjX9yXgCH+Kz+LMShscD2Q3U4F/NaeYLig=","noteri_name":"noteri.pc24x7.internal","guest_name":"debian954.pc24x7.internal","desktop_commitment":"6d4262aea732331bf36fbf224ec8002c19f21969462505468a05deb42d8fbea4","debian_commitment":"22c794c1fb008494183ac5ef95b432da2ce1b4227ea1203a5bf1b96cbc1e4080"}
+
+def transport(args):
+    import os,hashlib
+    if read()!="DISTINCT" or read()!="DISTINCT":
+        return 18
+    root=Path(os.environ["LOCALAPPDATA"])/"ReqSys"/"CommandGateway"/"config"
+    def safe(path):
+        if path.resolve(strict=True)!=path:
+            raise ValueError()
+        return path
+    safe(root)
+    for file,field in (("validator213-noteri-server-v1.cer","noteri_tls_sha256"),
+                       ("validator213-debian-server-v1.cer","guest_tls_sha256"),
+                       ("validator213-954-client-v1.cer","desktop_tls_sha256")):
+        raw=safe(root/file).read_bytes()
+        if hashlib.sha256(raw).hexdigest()!=TRANSPORT[field]:
+            return 58
+    path=root/"validator213"
+    if args==["--confirm","TRANSPORT-NOTERI-213"]:
+        path.mkdir(exist_ok=True)
+    dest=safe(path)/"transport.json"
+    if args==["--confirm","TRANSPORT-NOTERI-213"] and not os.path.lexists(dest):
+        with dest.open("x",encoding="ascii") as fp:
+            json.dump(TRANSPORT,fp,sort_keys=True)
+            fp.flush()
+            os.fsync(fp.fileno())
+    if safe(dest).stat().st_size>=4096 or dest.read_text()!=json.dumps(TRANSPORT,sort_keys=True):
+        return 59
+    print(json.dumps(dict(digest=hashlib.sha256(json.dumps(TRANSPORT,sort_keys=True,separators=(",",":")).encode()).hexdigest())))
+    return 0
+
 def run(args):
+    if args in (["--confirm","TRANSPORT-NOTERI-213"],["--transport-info"]):
+        return transport(args)
     create = mode(args)
     if read() != "DISTINCT" or read() != "DISTINCT":
         return 18
