@@ -244,7 +244,7 @@ def main(create):
 
 
 
-DESKTOP_SHA="09e66b18ba9856d9925cda2b2335f4401823dc89"
+DESKTOP_SHA="6b5c536b13e7c2804a9949e053402047677791f3"
 REPO="ericson-j-santos/desktop-pc24x7-runtime"
 
 def check_live213(rid,run,jobs):
@@ -294,14 +294,20 @@ def approve_once(supervisor,stream,request,github_get,local_hardware,deadline):
     check(type(rid) is str and rid.isascii() and rid.isdecimal() and len(rid)<=20,90)
     url="repos/"+REPO+"/actions/runs/"+rid
     def validate():
-        check(access213(False,version=True)=="supported",105)
-        check(read(path)==old and readiness(folder.parent)["github"]=="absent",98)
-        return verify_request(request,github_get(url),github_get(url+"/attempts/1/jobs?per_page=100"),
-                              old["validator213_954"],local_hardware())
+        from concurrent.futures import ThreadPoolExecutor
+        # Independent GETs share no credentials or mutable results.
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            status=pool.submit(access213,False,version=True)
+            audit=pool.submit(readiness,folder.parent)
+            run=pool.submit(github_get,url)
+            jobs=pool.submit(github_get,url+"/attempts/1/jobs?per_page=100")
+            check(status.result()=="supported",105)
+            check(read(path)==old and audit.result()["github"]=="absent",98)
+            return verify_request(request,run.result(),jobs.result(),old["validator213_954"],local_hardware())
     trust=validate()
     now=int(time.time())
     check(deadline-now>=220,139)
-    a=dict(operation=TRANSPORT["operation"],run_id=rid,workflow_sha=DESKTOP_SHA,issued=now,expires=min(now+240,deadline),
+    a=dict(operation=TRANSPORT["operation"],run_id=rid,workflow_sha=DESKTOP_SHA,issued=now,expires=min(now+300,deadline),
            session_id=request["session_id"],correlation_id=request["correlation_id"],write=True)
     check(now<a["expires"],99)
     binding={k:trust[k] for k in ("host","desktop","machine","noteri","desktop_tls_sha256",
