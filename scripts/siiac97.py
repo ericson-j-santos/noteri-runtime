@@ -26,12 +26,25 @@ def executar(p, pasta, chave, fase, papel):
         servidor='lpc:.'+('\\'+p.instancia if p.instancia else '')
         def abrir(base):
             return pyodbc.connect(f'DRIVER={{ODBC Driver {p.driver} for SQL Server}};SERVER={servidor};DATABASE={base};Trusted_Connection=yes;Encrypt=yes;TrustServerCertificate=yes;APP=SIIAC_LAB',autocommit=True,timeout=p.timeout)
-        remoto=f'[{p.link}].[{p.origem}].dbo.'
         with closing(abrir(p.destino)) as db:
             db.timeout=p.timeout
-            linha=db.execute('SELECT @@SERVERNAME, data_source FROM sys.servers WHERE is_linked=1 AND is_data_access_enabled=1 AND name=?',(p.link,)).fetchone()
-            if not linha or not linha[0] or linha[0].lower()!=linha[1].lower(): raise ValueError('Exigido vínculo local pelo nome exato')
-            if db.execute(f"SELECT name FROM [{p.link}].[master].sys.servers WHERE server_id=0").fetchone()[0]!=linha[0]: raise ValueError('Destino remoto divergente')
+            links=db.execute("""SELECT name FROM sys.servers WHERE is_linked=1 AND is_data_access_enabled=1 AND provider='MSOLEDBSQL' AND data_source IN ('localhost','.','(local)','127.0.0.1',@@SERVERNAME,'tcp:localhost','tcp:127.0.0.1','127.0.0.1,1433','localhost,1433',convert(nvarchar(128),SERVERPROPERTY('MachineName')))""").fetchall()
+            if len(links)!=1: raise RuntimeError('ambiguous_link')
+            link='['+links[0][0].replace(']',']]')+']'
+            # A origem gera os dados no contexto da conta de leitura, sem DDL.
+            digits='(VALUES '+','.join('('+str(k)+')' for k in range(10))+')'
+            repeats='(VALUES '+','.join('('+str(k)+')' for k in range(p.repetir))+')'
+            def fonte(lo,hi):
+                q=f"""SELECT n contrato,n%7 motivo,1 tipo,2026 ano,n%11 unidade,
+                CASE WHEN n%3=0 THEN NULL ELSE 8 END detalhe
+                FROM (SELECT 1+a.x+10*b.x+100*c.x+1000*d.x+10000*e.x n
+                  FROM {digits} a(x) CROSS JOIN {digits} b(x) CROSS JOIN {digits} c(x)
+                  CROSS JOIN {digits} d(x) CROSS JOIN {digits} e(x)) t
+                CROSS JOIN {repeats} r(x)
+                WHERE n BETWEEN {lo} AND {hi} AND (n%2=0 OR r.x=0)
+                AND EXISTS(SELECT 1 FROM [{p.origem}].sys.tables WHERE is_ms_shipped=0)"""
+                return f"OPENQUERY({link},'{q}')"
+            if db.execute('SELECT COUNT(*) FROM '+fonte(1,1)).fetchone()[0]!=1: raise RuntimeError('origin_invisible')
     else:
         def abrir(base):
             return sqlite3.connect(os.path.join(pasta,base+'.db'),isolation_level=None,timeout=p.timeout)
@@ -44,7 +57,7 @@ def executar(p, pasta, chave, fase, papel):
             db.execute('SET XACT_ABORT ON')
         return db
     nome='R2_'+chave
-    src=remoto+nome
+    src=fonte(1,p.contratos) if sql else remoto+nome
     local='dbo.' if sql else ''
     dst,ck,aud=[local+nome+x for x in ('_dados','_marcos','_falhas')]
     begin='BEGIN TRANSACTION' if sql else 'BEGIN IMMEDIATE'
@@ -58,13 +71,12 @@ def executar(p, pasta, chave, fase, papel):
         with closing(abrir(p.destino)) as db:
             for base in (p.origem,p.destino):
                 if not db.execute("SELECT 1 FROM sys.databases WHERE name=? AND database_id>4 AND state=0 AND is_read_only=0",(base,)).fetchone(): raise RuntimeError('lab_database_missing')
-            if not db.execute("SELECT 1 FROM "+remoto.replace('dbo.','sys.')+"objects WHERE 1=0").description: raise RuntimeError('link')
     if papel!='supervisor':
         with closing(destino()) as db:
             for i in range(total):
                 if db.execute('SELECT lote FROM '+ck+' WHERE lote=?',(i,)).fetchone(): continue
                 lo,hi=i*p.lote+1,min((i+1)*p.lote,p.contratos)
-                cur=db.execute('SELECT * FROM '+src+' WHERE contrato BETWEEN ? AND ? ORDER BY contrato',(lo,hi))
+                cur=db.execute('SELECT * FROM '+fonte(lo,hi)+' ORDER BY contrato') if sql else db.execute('SELECT * FROM '+src+' WHERE contrato BETWEEN ? AND ? ORDER BY contrato',(lo,hi))
                 primeira=cur.fetchone()
                 parar('leitura')
                 linhas=[tuple(primeira)]+[tuple(x) for x in cur.fetchall()]
@@ -80,11 +92,12 @@ def executar(p, pasta, chave, fase, papel):
     dados=esperado(1,p.contratos)
     campos='(contrato int, motivo int, tipo int, ano int, unidade int, detalhe int NULL)'
     print(json.dumps(dict(chave=chave,fase=fase,motor=p.motor)),flush=True)
-    with closing(abrir(p.origem)) as db:
-        db.execute('CREATE TABLE '+local+nome+campos)
-        db.execute(begin)
-        db.cursor().executemany('INSERT INTO '+local+nome+' VALUES (?,?,?,?,?,?)',dados)
-        db.execute('COMMIT')
+    if not sql:
+        with closing(abrir(p.origem)) as db:
+            db.execute('CREATE TABLE '+local+nome+campos)
+            db.execute(begin)
+            db.cursor().executemany('INSERT INTO '+local+nome+' VALUES (?,?,?,?,?,?)',dados)
+            db.execute('COMMIT')
     with closing(destino()) as db:
         db.execute('CREATE TABLE '+dst+campos)
         db.execute('CREATE TABLE '+ck+' (lote int primary key, executor_pid bigint)')
@@ -119,18 +132,11 @@ def executar(p, pasta, chave, fase, papel):
 def main():
     a=argparse.ArgumentParser()
     a.add_argument('--motor',choices=['sqlserver','sqlite'],default='sqlite')
-    for k,v in dict(origem='SIIAC_LAB_ORIGEM',destino='SIIAC_LAB_DESTINO',link='SIIAC_LAB_LOCAL',instancia='').items(): a.add_argument('--'+k,default=v)
+    for k,v in dict(origem='SIIAC_Lab_RO',destino='SIIAC_Lab_Dest',link='SIIAC_LAB_LOCAL',instancia='').items(): a.add_argument('--'+k,default=v)
     a.add_argument('--driver',choices=['17','18'],default='18')
     for k,v in dict(contratos=1000,lote=100,repetir=3,falhar_em=4,timeout=15,limite=180).items(): a.add_argument('--'+k,type=int,default=v)
     if os.name=='nt':
         import pyodbc
-        with closing(pyodbc.connect('DRIVER={ODBC Driver 18 for SQL Server};SERVER=lpc:.;DATABASE=master;Trusted_Connection=yes;Encrypt=yes;TrustServerCertificate=yes',timeout=8,autocommit=True)) as c:
-            for row in c.execute("SELECT name,state,is_read_only FROM sys.databases WHERE name LIKE 'SIIAC[_]LAB%'").fetchall():
-                if re.fullmatch('SIIAC_LAB[A-Za-z_0-9]*',row[0],re.I):
-                    print('PROBE DB',tuple(row),c.execute("SELECT COUNT(*) FROM ["+row[0]+"].sys.tables").fetchone()[0])
-            for row in c.execute("""SELECT CASE WHEN name like '%SIIAC%' OR name LIKE '%LAB%' THEN name ELSE 'other' END,provider,is_data_access_enabled,CASE WHEN data_source in ('localhost','.','(local)','127.0.0.1',@@SERVERNAME,'tcp:localhost','tcp:127.0.0.1','127.0.0.1,1433','localhost,1433',convert(nvarchar(128),SERVERPROPERTY('MachineName'))) THEN 1 ELSE 0 END,server_id FROM sys.servers WHERE is_linked=1""").fetchall():
-                print('PROBE LINK',tuple(row),[tuple(t) for t in c.execute('SELECT uses_self_credential,CASE WHEN local_principal_id=0 OR local_principal_id=SUSER_ID() THEN 1 ELSE 0 END FROM sys.linked_logins WHERE server_id=?',(row[4],))])
-        raise RuntimeError('metadata')
         driver=next((v for v in ('18','17') if 'ODBC Driver '+v+' for SQL Server' in pyodbc.drivers()),None)
         if not driver: raise RuntimeError('missing_driver')
         a.set_defaults(motor='sqlserver',driver=driver)
@@ -153,6 +159,7 @@ def main():
 if __name__=='__main__':
     try: main()
     except Exception as exc:
+        print('LAB97',re.findall(r'\(([0-9]+)\)',str(exc))[:5])
         state=str(exc.args[0]) if exc.args else ''
         print('BLOCKED',type(exc).__name__,state if re.fullmatch('[A-Z0-9]{5}',state) else '',flush=True)
         sys.exit(1)
