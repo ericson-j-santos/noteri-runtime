@@ -6,7 +6,7 @@ import os
 from pathlib import Path
 import socket
 import time
-import win32com.client
+import subprocess
 
 PIN = "d191e2a645717a6c4ebbfdf0ed8c35e26f1a0711"
 root = Path(os.environ["LOCALAPPDATA"]) / "ReqSys" / "NoteriControlPlaneWatchdog"
@@ -14,7 +14,8 @@ script = root / "releases" / PIN / "scripts" / "noteri_control_plane_watchdog.py
 
 def check(ok, reason):
     if not ok:
-        raise SystemExit(reason)
+        print("CYCLES blocked="+reason, flush=True)
+        raise SystemExit(1)
 
 def read(name):
     return json.loads((root / (name + ".json")).read_text(encoding="utf-8-sig"))
@@ -25,10 +26,16 @@ def observe():
     check(meta["source_sha"] == PIN and Path(meta["release_script"]) == script, "metadata")
     digest = hashlib.sha256(script.read_bytes()).hexdigest()
     check(digest == meta["release_sha256"], "digest")
-    wmi = win32com.client.GetObject("winmgmts:")
-    procs = [(p.ProcessId, p.CreationDate, str(script).lower() in p.CommandLine.lower())
-             for p in wmi.ExecQuery("SELECT ProcessId,CreationDate,CommandLine FROM Win32_Process WHERE Name='python.exe' OR Name='pythonw.exe'")
-             if p.CommandLine and script.name in p.CommandLine.lower() and "watch" in p.CommandLine.split()]
+    ps = Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
+    query = r"""
+$ErrorActionPreference='Stop'
+Get-CimInstance Win32_Process -Filter "Name='python.exe' OR Name='pythonw.exe' OR Name='python3.exe'" | Where-Object { $_.CommandLine -match 'noteri_control_plane_watchdog\.py' -and $_.CommandLine -match '\bwatch\b' } | ForEach-Object {
+  @($_.ProcessId,$_.CreationDate.Ticks,($_.CommandLine.ToLowerInvariant().Contains($env:SUPERVISOR_PATH.ToLowerInvariant()))) | ConvertTo-Json -Compress
+}
+"""
+    result = subprocess.run([str(ps),"-NoProfile","-NonInteractive","-Command",query],env=dict(os.environ,SUPERVISOR_PATH=str(script)),capture_output=True,timeout=10)
+    check(result.returncode==0,"process_query")
+    procs = [json.loads(line) for line in result.stdout.splitlines() if line.strip()]
     print("CYCLES watchers=%d pinned=%d" % (len(procs), sum(p[2] for p in procs)), flush=True)
     check(len(procs) == 1 and procs[0][2], "active_version")
     return digest, procs[0]

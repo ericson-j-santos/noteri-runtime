@@ -1844,13 +1844,6 @@ jobs:
           ref: 8b1314b304b4a2f4ae1ea5d21da1f8b0225ac294
           path: _rules
           persist-credentials: false
-      - name: Load the independent recovery candidate
-        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
-        with:
-          repository: ericson-j-santos/chatgpt-operational-rules
-          ref: 3bf75512ec2bfcd9d4d0337ff8e05e30899576d9
-          path: _candidate
-          persist-credentials: false
       - name: Launch reserved recovery session
         id: session
         shell: powershell
@@ -1897,6 +1890,8 @@ jobs:
           $raw = @(& python3 -B (Join-Path $rules 'scripts/command_gateway.py') @argv)
           $rc = $LASTEXITCODE
           $evt = @($raw)[-1] | ConvertFrom-Json
+          Write-Host "CYCLES gateway=$rc exit=$($evt.command_exit_code)"
+          if ($evt.stderr -match '(FileNotFoundError|KeyError|PermissionError|TimeoutExpired|ModuleNotFoundError|ValueError|JSONDecodeError)') { Write-Host "CYCLES error=$($Matches[1])" }
           foreach ($line in ($evt.stdout -split "`n")) {
             if ($line.Trim() -cmatch '^CYCLES proof=([a-f0-9]{64}(?:_[0-9]{13}){4})$') { "proof=$($Matches[1])" | Add-Content $env:GITHUB_OUTPUT }
             if ($line.Trim() -cmatch '^CYCLES [a-z0-9_ =]{1,160}$') { Write-Host $line.Trim() }
@@ -1905,7 +1900,7 @@ jobs:
 
   verify-cycles954:
     needs: cycles213
-    if: needs.cycles213.result == 'success'
+    if: always() && inputs.mode == 'cycles213' && needs.cycles213.result != 'skipped'
     runs-on: [self-hosted, Linux, X64, far4025-independent-validator]
     timeout-minutes: 5
     steps:
@@ -1926,6 +1921,9 @@ jobs:
           import os, hashlib, pathlib
           data=pathlib.Path("scripts/noteri_control_plane_watchdog.py").read_bytes()
           sha=lambda b:hashlib.sha256(b).hexdigest()
+          if "98903a22246c90f1f68d8ce99d063bffe1946cbb9babf8ca7f822390e5631107" not in {sha(data),sha(data.replace(b"\r\n",b"\n").replace(b"\n",b"\r\n"))}: raise SystemExit(3)
+          print("LINUX954 pinned supervisor content verified")
+          if not os.environ["PROOF"]: raise SystemExit("CYCLES954 unavailable")
           digest,*times=os.environ["PROOF"].split("_")
           times=list(map(int,times))
           if digest not in {sha(data),sha(data.replace(b"\r\n",b"\n").replace(b"\n",b"\r\n"))}: raise SystemExit(1)
