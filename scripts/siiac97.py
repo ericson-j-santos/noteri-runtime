@@ -124,6 +124,21 @@ def main():
     for k,v in dict(contratos=1000,lote=100,repetir=3,falhar_em=4,timeout=15,limite=180).items(): a.add_argument('--'+k,type=int,default=v)
     if os.name=='nt':
         import pyodbc
+        if 'SIIAC_R2' not in os.environ:
+            import winreg
+            with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE,r'SOFTWARE\Microsoft\Microsoft SQL Server\Instance Names\SQL') as reg:
+                for index in range(winreg.QueryInfoKey(reg)[1]):
+                    inst=winreg.EnumValue(reg,index)[0]
+                    if not re.fullmatch('[A-Za-z0-9_]+',inst): continue
+                    server='lpc:.'+('\\'+inst if inst!='MSSQLSERVER' else '')
+                    for v in ['18','17']:
+                        if 'ODBC Driver '+v+' for SQL Server' not in pyodbc.drivers(): continue
+                        try:
+                            with closing(pyodbc.connect('DRIVER={ODBC Driver '+v+' for SQL Server};SERVER='+server+';DATABASE=master;Trusted_Connection=yes;Encrypt=yes;TrustServerCertificate=yes',timeout=5,autocommit=True)) as test:
+                                print('PROBE',index,v,'default',inst=='MSSQLSERVER','rights',tuple(test.execute("SELECT HAS_PERMS_BY_NAME(NULL,NULL,'CREATE ANY DATABASE'),HAS_PERMS_BY_NAME(NULL,NULL,'ALTER ANY LINKED SERVER'),IS_SRVROLEMEMBER('sysadmin')").fetchone()),'bases',tuple(test.execute("SELECT COUNT(*),COUNT(CASE WHEN name in ('SIIAC_LAB_ORIGEM','SIIAC_LAB_DESTINO') THEN 1 END) FROM sys.databases WHERE name LIKE 'SIIAC[_]LAB%'").fetchone()),'local_links',tuple(test.execute("SELECT COUNT(*),COUNT(CASE WHEN name='SIIAC_LAB_LOCAL' THEN 1 END) FROM sys.servers WHERE is_linked=1 AND data_source=@@SERVERNAME").fetchone()))
+                        except pyodbc.Error as ex:
+                            print('PROBE',index,v,ex.args[0][:5],re.findall(r'\(([0-9]+)\)',str(ex))[:3])
+            raise RuntimeError('probe_only')
         driver=next((v for v in ('18','17') if 'ODBC Driver '+v+' for SQL Server' in pyodbc.drivers()),None)
         if not driver: raise RuntimeError('missing_driver')
         a.set_defaults(motor='sqlserver',driver=driver)
