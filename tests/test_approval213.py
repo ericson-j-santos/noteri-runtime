@@ -50,11 +50,11 @@ def test_gateway_exchange(monkeypatch,tmp_path,fault):
         else:return dict(run_id="42")
     def decision(s,stream,req,get,hardware,deadline):
         assert req["run_id"]=="42" and deadline==180
-        return {},dict(session_id="s",correlation_id="c",expires=180,run_id="42"),"test"
+        return {"noteri":"3"*64},dict(session_id="s",correlation_id="c",expires=180,run_id="42"),"test"
     monkeypatch.setattr(n,"approve_once",decision)
     monkeypatch.setattr(n,"ReservationSigner",lambda *args:object())
     def handler(**args):
-        assert len(events)==1 and events[0]["run_id"]=="42"
+        assert len(events)==1 and events[0]["run_id"]=="42" and events[0]["noteri"]=="3"*64
         policy=args["gateway"].load_policy(args["policy_path"])
         local=policy["validator213_954"]["approved_session"]
         assert local["run_id"]=="60" and local["session_id"]=="s"

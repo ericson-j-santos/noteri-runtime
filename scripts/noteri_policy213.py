@@ -231,7 +231,7 @@ def main(create):
 
 
 
-DESKTOP_SHA="2e31bf7b0edd01b08546b95b4e9ecfab3affb098"
+DESKTOP_SHA="c0cbddc2bec98345bbd38990590633967cf9ec9d"
 REPO="ericson-j-santos/desktop-pc24x7-runtime"
 
 def verify_request(request,run,jobs,trust,hardware):
@@ -397,7 +397,7 @@ def serve_approved_213(supervisor,stream,github_get,local_hardware,gateway,owner
         signer=ReservationSigner(scoped,path,grant["session_id"],grant["correlation_id"])
         supervisor._peer213(stream,TRANSPORT["desktop_tls_sha256"])
         scoped.load_policy(path)
-        supervisor._frame213(stream,message=dict(grant,signature=signature))
+        supervisor._frame213(stream,message=dict(grant,noteri=trust["noteri"],signature=signature))
         return supervisor.windows_validator213_once(operation=TRANSPORT["operation"],session_id=grant["session_id"],
             correlation_id=grant["correlation_id"],policy_path=path,gateway=scoped,noteri_stream=stream,signer=signer)
     finally:
