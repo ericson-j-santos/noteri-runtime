@@ -149,7 +149,8 @@ try:
     need(result.get("installation_verified") is True,74)
 except Exception as exc:
     import traceback
-    frame=traceback.extract_tb(exc.__traceback__)[-1]
+    reason=exc.__cause__ if str(exc).startswith("UPGRADE_FAILED_ROLLED_BACK;") and exc.__cause__ else exc
+    frame=traceback.extract_tb(reason.__traceback__)[-1]
     sys.exit(1000+frame.lineno)
 """
         code=base64.b64encode(child.encode()).decode()

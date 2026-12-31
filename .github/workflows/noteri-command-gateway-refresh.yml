@@ -1777,6 +1777,7 @@ jobs:
           python3 -IB -c "import runpy,pathlib; runpy.run_path('scripts/noteri_gateway_refresh.py')['verify_recovery_files'](pathlib.Path('_candidate').resolve())"
           python3 -IB -m unittest discover -s _candidate/tests -p test_recover_noteri_gateway_journal.py
           python3 -ISB -m unittest discover -v -s tests -p test_recovery213_controller.py
+          python3 -ISB -m unittest discover -v -s tests -p test_supervisor42.py
           python3 -ISB - <<'PY'
           import ast,pathlib
           source=pathlib.Path("scripts/noteri_archive213.py").read_text()

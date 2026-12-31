@@ -209,6 +209,27 @@ def _task_contract(xml: bytes, release: Path, runner: Path) -> None:
         raise UpgradeBlocked("TASK_DISABLED")
 
 
+def updated_task_xml(saved, previous, target, runner):
+    """Preserve the registered definition, changing only the two release paths."""
+    _task_contract(saved, previous, runner)
+    ns = "http://schemas.microsoft.com/windows/2004/02/mit/task"
+    root = ET.fromstring(saved.decode("utf-8"))
+    action = root.find("./{*}Actions/{*}Exec")
+    args = action.findall("{%s}Arguments" % ns)
+    cwd = action.findall("{%s}WorkingDirectory" % ns)
+    if len(args) != 1 or len(cwd) > 1:
+        raise UpgradeBlocked("TASK_ACTION_UNEXPECTED")
+    if cwd and cwd[0].text:
+        if Path(cwd[0].text) != previous.parent:
+            raise UpgradeBlocked("WORKDIR_CONFLICT")
+        cwd[0].text = str(target.parent)
+    args[0].text = subprocess.list2cmdline([str(target), "watch", "--runner-home", str(runner)])
+    ET.register_namespace("", ns)
+    xml = ET.tostring(root, encoding="utf-8")
+    _task_contract(xml, target, runner)
+    return xml
+
+
 class WindowsAdapter:
     def __init__(self, repo: Path) -> None:
         if os.name != "nt" or socket.gethostname().casefold() != "noteri":
@@ -272,8 +293,11 @@ class WindowsAdapter:
     def _update(self, xml):
         # TASK_UPDATE | TASK_DONT_ADD_PRINCIPAL_ACE | TASK_IGNORE_REGISTRATION_TRIGGERS
         folder = self.watchdog._scheduler().GetFolder(self.watchdog.TASK_FOLDER)
+        user = ET.fromstring(xml.decode("utf-8")).findtext("./{*}Principals/{*}Principal/{*}UserId")
+        if not user:
+            raise UpgradeBlocked("TASK_USER_MISSING")
         folder.RegisterTask(self.watchdog.TASK_LEAF_NAME, xml.decode("utf-8"),
-                            0x04 | 0x10 | 0x20, None, None, self.watchdog.TASK_LOGON_S4U)
+                            0x04 | 0x10 | 0x20, user, None, self.watchdog.TASK_LOGON_S4U)
 
     def _metadata(self, data, previous):
         if self.metadata_path.read_bytes() != previous:
@@ -301,25 +325,11 @@ class WindowsAdapter:
             _write_exclusive(target, data)
         if target.read_bytes() != data:
             raise UpgradeBlocked("TARGET_CONFLICT")
-        task = self._task()
-        definition = task.Definition
-        action = definition.Actions.Item(1)
-        if action.WorkingDirectory and Path(action.WorkingDirectory) != previous.parent:
-            raise UpgradeBlocked("WORKDIR_CONFLICT")
-        if action.WorkingDirectory:
-            action.WorkingDirectory = str(target.parent)
-        action.Arguments = subprocess.list2cmdline([str(target), "watch", "--runner-home", str(runner)])
-        xml = definition.XmlText.encode("utf-8")
-        _task_contract(xml, target, runner)
+        xml = updated_task_xml(before.task_xml, previous, target, runner)
         meta.update(source_sha=req.target_sha, release_script=str(target),
                     release_sha256=req.target_digest, installed_at=self.watchdog.now_iso())
         new = json.dumps(meta, sort_keys=True).encode()
-        original = ET.fromstring(before.task_xml.decode())
-        action_node = original.find("./{*}Actions/{*}Exec")
-        action_node.find("{*}Arguments").text = action.Arguments
-        if action.WorkingDirectory:
-            action_node.find("{*}WorkingDirectory").text = str(target.parent)
-        if not same_xml(ET.tostring(original), xml):
+        if not same_xml(updated_task_xml(xml, target, previous, runner), before.task_xml):
             raise UpgradeBlocked("UNEXPECTED_TASK_CHANGE")
         if self.inspect() != before:
             raise UpgradeBlocked("CONCURRENT_TASK_CHANGE")
