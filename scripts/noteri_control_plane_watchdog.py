@@ -106,7 +106,9 @@ def runner_running() -> bool:
         timeout=20,
         check=False,
     )
-    return result.returncode == 0 and "runner.listener.exe" in result.stdout.casefold()
+    if result.returncode != 0:
+        raise WatchdogError("runner_probe_failed")
+    return "runner.listener.exe" in result.stdout.casefold()
 
 
 def start_runner(runner_home: Path, timeout_seconds: float = 15.0) -> bool:
@@ -690,13 +692,36 @@ def install(repo_root: Path, runner_home: Path, source_sha: str, confirm: str) -
     }
 
 
+def guarded_cycle(runner_home: Path, max_attempts: int = 3) -> dict[str, Any]:
+    """Bound retries to transient IO errors. Never infer a missing runner from a timeout."""
+    for attempt in range(1, max_attempts + 1):
+        try:
+            return cycle(runner_home)
+        except Exception as exc:
+            code = getattr(exc, "winerror", None)
+            transient = isinstance(exc, subprocess.TimeoutExpired) or (
+                isinstance(exc, OSError) and code in (32, 33, 121, 170)
+            )
+            try:
+                atomic_json(runtime_root() / "last_failure.json", {
+                    "observed_at": now_iso(), "type": type(exc).__name__,
+                    "winerror": code, "attempt": attempt, "transient": transient,
+                })
+            except OSError:
+                pass
+            if not transient or attempt >= max_attempts:
+                raise
+            time.sleep(2 ** (attempt - 1))
+    raise ValueError("max_attempts")
+
+
 def watch(runner_home: Path, interval_seconds: int) -> int:
     require_noteri()
     validate_runner_home(runner_home)
     interval = max(5, min(interval_seconds, 300))
     retry_delay = interval
     while True:
-        result = cycle(runner_home)
+        result = guarded_cycle(runner_home)
         if result.get("profile") == "NORMAL" and not result.get("ok"):
             retry_delay = min(300, max(interval, retry_delay * 2))
         else:
