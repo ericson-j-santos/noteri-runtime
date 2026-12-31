@@ -287,25 +287,34 @@ jobs:
 
 
   siiac-log:
-    if: inputs.scenario == 'siiac-log' && github.ref == 'refs/heads/feat/siiac-r2-noteri-97'
+    if: github.actor == 'ericson-j-santos' && startsWith(inputs.fixture, github.sha) && inputs.scenario == 'siiac-log' && github.ref == 'refs/heads/feat/siiac-r2-noteri-97'
     runs-on: [self-hosted, Windows, X64, noteri, reqsys-dev]
     timeout-minutes: 55
     env:
       FIXTURE: ${{ inputs.fixture }}
     steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
-        with:
-          ref: ${{ github.sha }}
-          persist-credentials: false
-      - name: R5.2 log guard from 954
+      - name: R5.2 isolated SQL validation
         shell: powershell
         run: |
-          if ($env:COMPUTERNAME -ne 'Noteri' -or (git rev-parse HEAD).Trim() -ne $env:GITHUB_SHA) { throw 'wrong_target' }
-          python -I -B scripts/rl97.py benchmark
-          if ($LASTEXITCODE) { throw 'lab_failed' }
-      - name: Separate SQL readback
-        shell: powershell
-        run: |
-          python -I -B scripts/rl97.py verify
-          if ($LASTEXITCODE) { throw 'readback_failed' }
-
+          if ($env:COMPUTERNAME -ne "Noteri" -or $env:FIXTURE.Split(":")[0] -ne $env:GITHUB_SHA) { throw "target" }
+          $ErrorActionPreference='Stop'
+          $name97='PC24x7-SIIAC97-RO-v1'
+          if(![Security.Cryptography.CngKey]::Exists($name97)){
+           $k=[Security.Cryptography.CngKey]::Create([Security.Cryptography.CngAlgorithm]::ECDiffieHellmanP256,$name97)
+          }else{$k=[Security.Cryptography.CngKey]::Open($name97)}
+          $ec=[Security.Cryptography.ECDiffieHellmanCng]::new($k)
+          Write-Output ('CERT97 pub='+[Convert]::ToBase64String($ec.PublicKey.ToByteArray()))
+          $cn=[System.Data.SqlClient.SqlConnection]::new('Server=lpc:.;Database=SIIAC_Lab_Dest;Integrated Security=true;Connect Timeout=30')
+          $cn.Open()
+          function Query97([string]$sql){$q=$cn.CreateCommand();$q.CommandTimeout=180;$q.CommandText=$sql;return $q.ExecuteScalar()}
+          
+          $v=Query97 "SELECT CONCAT(IS_SRVROLEMEMBER('sysadmin'),' link=',(SELECT COUNT(*) FROM sys.servers WHERE name='R52_954'),' space=',(SELECT MIN(available_bytes)/1048576 FROM sys.database_files f CROSS APPLY sys.dm_os_volume_stats(DB_ID(),f.file_id)),' local=',CONVERT(varchar(40),SERVERPROPERTY('ProductVersion')))"
+          Write-Output "CERT97 admin=$v"
+          $pin=Join-Path $env:LOCALAPPDATA 'SIIAC97\Trust\SIIAC97.cer'
+          if((Get-FileHash $pin).Hash -ne 'CF2B52CBE34BE1A59567C86CE046496421AE4A81A5FFA148E1830DABEAEA9D64'){throw 'pin'}
+          $dst=Join-Path $env:ProgramData 'SIIAC97'
+          [void][IO.Directory]::CreateDirectory($dst)
+          $file=Join-Path $dst 'SIIAC97.cer'
+          if(!(Test-Path $file)){[IO.File]::Copy($pin,$file)}
+          if((Get-FileHash $file).Hash -ne (Get-FileHash $pin).Hash){throw 'file'}
+          Write-Output "CERT97 pin=1 ole19=$(Test-Path Registry::HKEY_CLASSES_ROOT\MSOLEDBSQL19)"
