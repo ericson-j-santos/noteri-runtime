@@ -287,42 +287,25 @@ jobs:
 
 
   siiac-log:
-    if: github.actor == 'ericson-j-santos' && startsWith(inputs.fixture, github.sha) && inputs.scenario == 'siiac-log' && github.ref == 'refs/heads/feat/siiac-r2-noteri-97'
+    if: inputs.scenario == 'siiac-log' && github.ref == 'refs/heads/feat/siiac-r2-noteri-97'
     runs-on: [self-hosted, Windows, X64, noteri, reqsys-dev]
     timeout-minutes: 55
     env:
       FIXTURE: ${{ inputs.fixture }}
     steps:
-      - name: Validate lab TLS
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: R5.2 log guard from 954
         shell: powershell
         run: |
-          if ($env:COMPUTERNAME -ne "Noteri" -or $env:FIXTURE.Split(":")[0] -ne $env:GITHUB_SHA) { throw "target" }
-          $ErrorActionPreference='Stop'
-          @'
-          import ssl,socket,time,os,pathlib,hashlib,json
-          p=pathlib.Path(os.environ['LOCALAPPDATA'])/'SIIAC97'/'Trust'
-          f=p/'SIIAC97.cer'
-          raw=f.read_bytes()
-          pin='CF2B52CBE34BE1A59567C86CE046496421AE4A81A5FFA148E1830DABEAEA9D64'
-          assert hashlib.sha256(raw).hexdigest().upper()==pin
-          host='DESKTOP-PDQK954'
-          ctx=ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
-          ctx.load_verify_locations(cadata=raw)
-          for i in range(12):
-           try:
-            sock=socket.create_connection((host,49797),timeout=5)
-            break
-           except OSError:time.sleep(3)
-          else:raise RuntimeError('route')
-          with ctx.wrap_socket(sock,server_hostname=host) as t:
-           assert t.getpeercert(True)==raw
-           t.sendall(b'a')
-           assert t.recv(1)==b'b'
-           print('CERT97 pin_verified=1 hostname_verified=1 roundtrip=1',t.version())
-          cfg=dict(host=host,ServerCertificate=str(f),Encrypt='Strict',sha256=pin)
-          out=p/'SIIAC97.json'
-          if not out.exists():out.write_text(json.dumps(cfg),encoding='utf8')
-          assert json.loads(out.read_text(encoding='utf8'))==cfg
-          print('CERT97 strict_profile=1')
-          '@ | python -I -B -
-          if($LASTEXITCODE){throw 'proof_failed'}
+          if ($env:COMPUTERNAME -ne 'Noteri' -or (git rev-parse HEAD).Trim() -ne $env:GITHUB_SHA) { throw 'wrong_target' }
+          python -I -B scripts/rl97.py benchmark
+          if ($LASTEXITCODE) { throw 'lab_failed' }
+      - name: Separate SQL readback
+        shell: powershell
+        run: |
+          python -I -B scripts/rl97.py verify
+          if ($LASTEXITCODE) { throw 'readback_failed' }
+
