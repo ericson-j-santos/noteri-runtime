@@ -33,6 +33,16 @@ def run(db):
         return tuple(db.execute('SELECT (SELECT COUNT(*) FROM dbo.R397_marco),(SELECT COUNT(*) FROM dbo.R397_dados)').fetchone())
     def sample():
         return [int(x) for x in db.execute('SELECT physical_memory_in_use_kb*CAST(1024 AS bigint),used_log_space_in_bytes,(SELECT SUM(CAST(size AS bigint))*8192 FROM sys.database_files WHERE type=1) FROM sys.dm_os_process_memory CROSS JOIN sys.dm_db_log_space_usage').fetchone()]
+    # Preserve the exact failed pilot once. No automatic resets on later runs.
+    if count()==(8,80000) and db.execute("SELECT COUNT(*) FROM dbo.R397_auditoria WHERE lote=9 AND erro=51008").fetchone()[0]==1 and not db.execute("SELECT OBJECT_ID('dbo.R397_pilot_dados')").fetchone()[0]:
+        db.execute("SET XACT_ABORT ON; BEGIN TRAN")
+        for suffix in ('dados','marco','auditoria'):
+            db.execute("EXEC sys.sp_rename 'dbo.R397_"+suffix+"','R397_pilot_"+suffix+"'").close()
+            db.execute("SELECT TOP(0) * INTO dbo.R397_"+suffix+" FROM dbo.R397_pilot_"+suffix)
+        db.execute("ALTER TABLE dbo.R397_marco ADD PRIMARY KEY(lote)")
+        db.execute("EXEC sys.sp_recompile 'dbo.SIIAC2_exec_carga_lote'").close()
+        db.execute('COMMIT')
+        report(pilot_preserved=True)
     before=count()
     report(installed=True,existing=before)
     if before[0] not in (0,FAIL-1,N) or before[1]!=before[0]*SIZE*2: raise RuntimeError('state_conflict')
@@ -43,7 +53,9 @@ def run(db):
             try:
                 while child.poll() is None:
                     samples.append(sample())
-                    if mode=='interrupt' and db.execute("SELECT 1 FROM sys.dm_exec_sessions WHERE host_process_id=? AND program_name='SIIAC_R397' AND SUBSTRING(context_info,1,8)=0x523339374641494C AND open_transaction_count>0",child.pid).fetchone():
+                    if mode=='interrupt' and db.execute("SELECT 1 FROM dbo.R397_marco WITH (READUNCOMMITTED) WHERE lote=? AND pid=?",FAIL,child.pid).fetchone():
+                        # Only observe the uncommitted marker as a fault trigger. Acceptance uses committed reads.
+                        time.sleep(.2)
                         child.kill()
                         child.wait(timeout=10)
                         if child.returncode==0: raise RuntimeError('unexpected_exit')
