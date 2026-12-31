@@ -142,7 +142,8 @@ jobs:
           if ($answer.pin -cne '79130a01ddc118ae4fcbd2f37b1e169428e3509e05d5a897f2e30107f9ac09d4' -or
               $answer.audit.policy -ne $true -or $answer.audit.issuer -ne $true -or $answer.audit.session -ne $false) { throw 'POLICY_INVALID' }
           if ($answer.routes -cnotmatch '^[01]{5}$') { throw 'ROUTES_INVALID' }
-          Write-Host "ROUTES213 $($answer.routes)"
+          if ($answer.peer -cnotmatch '^[a-z_]{4,16}$') { throw 'PEER_INVALID' }
+          Write-Host "PEER213 $($answer.peer)"
           Write-Host "POLICY213 bound=true session=false github=$($answer.audit.github)"
 
   issuer213:

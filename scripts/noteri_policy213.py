@@ -42,6 +42,33 @@ def install(path,old,new,exists):
         if os.path.exists(f.name):
             os.unlink(f.name)
 
+def private_peer(local,remote):
+    import subprocess,ipaddress
+    cli=Path(r"C:\Program Files\Tailscale\tailscale.exe")
+    if not cli.is_file() or cli.resolve()!=cli:return "not_installed",None
+    try:
+        proc=subprocess.run([str(cli),"status","--json"],stdin=subprocess.DEVNULL,
+            capture_output=True,timeout=6,env={k:v for k,v in os.environ.items() if k.upper() in
+            {"SYSTEMROOT","WINDIR","LOCALAPPDATA","USERPROFILE","PROGRAMDATA"}})
+        if proc.returncode:return "unavailable",None
+        data=json.loads(proc.stdout)
+        own=data["Self"]
+        if data["BackendState"]!="Running" or own["HostName"].casefold()!=local.casefold():return "inactive",None
+        peers=[v for v in data["Peer"].values() if v["HostName"].casefold()==remote.casefold()]
+        if len(peers)!=1:return "missing" if not peers else "ambiguous",None
+        peer=peers[0]
+        if peer["Online"] is not True or peer["ID"]==own["ID"]:return "offline",None
+        def v4(item):
+            addresses=[ipaddress.ip_address(s) for s in item["TailscaleIPs"]]
+            addr,=[ip for ip in addresses if ip in ipaddress.ip_network("100.64.0.0/10")]
+            return str(addr)
+        pair=(v4(own),v4(peer))
+        if pair[0]!=pair[1]:return "available",pair
+    except (ValueError,KeyError,TypeError,OSError,subprocess.TimeoutExpired):
+        pass
+    return "unverified",None
+
+
 def route_flags(folder):
     # Only report presence of configured fields. Never disclose host paths or addresses.
     keys=("noteri_endpoint","guest_endpoint","agent_root","desktop_root","approved_session")
@@ -80,7 +107,7 @@ def main(create):
     check(read(path)==new,84)
     audit=readiness(folder.parent)
     check(audit["policy"] and audit["issuer"] and not audit["session"],85)
-    print(json.dumps(dict(audit=audit,pin=PIN,routes=route_flags(folder))))
+    print(json.dumps(dict(audit=audit,pin=PIN,routes=route_flags(folder),peer=private_peer("Noteri",TRANSPORT["host"])[0])))
 
 
 
