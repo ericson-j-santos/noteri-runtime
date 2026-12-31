@@ -304,7 +304,10 @@ jobs:
           $v=Query97 "SELECT CONCAT('direct=',ISNULL(SUSER_ID(ORIGINAL_LOGIN()),-1),' sid=',SUSER_ID(),' login=',(SELECT COUNT(*) FROM sys.server_principals WHERE name=ORIGINAL_LOGIN()),' localmap=',(SELECT COUNT(*) FROM sys.linked_logins l JOIN sys.servers s ON s.server_id=l.server_id WHERE s.name='R52_954' AND local_principal_id=SUSER_ID()),' maps=',(SELECT COUNT(*) FROM sys.linked_logins l JOIN sys.servers s ON s.server_id=l.server_id WHERE s.name='R52_954'),' provider=',(SELECT provider FROM sys.servers WHERE name='R52_954'))"
           Write-Output "CERT97 $v"
           
-          Query97 "EXEC master.dbo.sp_serveroption 'R52_954','lazy schema validation','true'"
           foreach($stmt in @("SELECT n FROM OPENQUERY(R52_954,'SELECT COUNT_BIG(*) n FROM SIIAC_Lab_RO.dbo.R97Source')","SELECT COUNT_BIG(*) FROM [R52_954].SIIAC_Lab_RO.dbo.R97Source","SELECT COUNT_BIG(*) FROM OPENQUERY(R52_954,'SELECT * FROM SIIAC_Lab_RO.dbo.R97Source WHERE seq BETWEEN 1 AND 25000')")){
            try{Write-Output "CERT97 result=$(Query97 $stmt)"}catch{Write-Output "CERT97 error=$($_.Exception.InnerException.Message)"}
+          }
+          Query97 "EXEC master.dbo.sp_serveroption 'R52_954','rpc out','true'; EXEC master.dbo.sp_serveroption 'R52_954','remote proc transaction promotion','false'"
+          foreach($stmt in @("EXEC ('SELECT COUNT_BIG(*) FROM dbo.R97Source') AT R52_954","EXEC R52_954.SIIAC_Lab_RO.sys.sp_executesql N'SELECT COUNT_BIG(*) FROM dbo.R97Source'")){
+           try{Write-Output "CERT97 rpc=$(Query97 $stmt)"}catch{Write-Output "CERT97 error=$($_.Exception.InnerException.Message)"}
           }
