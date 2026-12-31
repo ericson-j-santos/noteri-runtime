@@ -287,7 +287,7 @@ jobs:
 
 
   siiac-log:
-    if: inputs.scenario == 'siiac-log' && github.ref == 'refs/heads/feat/siiac-r2-noteri-97'
+    if: github.actor == 'ericson-j-santos' && startsWith(inputs.fixture, github.sha) && inputs.scenario == 'siiac-log' && github.ref == 'refs/heads/feat/siiac-r2-noteri-97'
     runs-on: [self-hosted, Windows, X64, noteri, reqsys-dev]
     timeout-minutes: 55
     env:
@@ -297,15 +297,23 @@ jobs:
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
-      - name: R5.2 log guard from 954
+      - name: Verify isolated certificate
         shell: powershell
         run: |
           if ($env:COMPUTERNAME -ne 'Noteri' -or (git rev-parse HEAD).Trim() -ne $env:GITHUB_SHA) { throw 'wrong_target' }
-          python -I -B scripts/rl97.py benchmark
-          if ($LASTEXITCODE) { throw 'lab_failed' }
-      - name: Separate SQL readback
-        shell: powershell
-        run: |
-          python -I -B scripts/rl97.py verify
-          if ($LASTEXITCODE) { throw 'readback_failed' }
-
+          $ErrorActionPreference='Stop'
+          $parts=$env:FIXTURE.Split(':')
+          if($parts.Count -ne 2 -or $parts[0] -ne $env:GITHUB_SHA){throw 'input'}
+          $raw=[Convert]::FromBase64String($parts[1])
+          $cert=[Security.Cryptography.X509Certificates.X509Certificate2]::new($raw)
+          if($cert.HasPrivateKey -or $cert.Subject -ne 'CN=DESKTOP-PDQK954' -or $cert.NotAfter -lt (Get-Date) -or $cert.NotBefore -gt (Get-Date) -or ($cert.Extensions|Where-Object {$_.Oid.Value -eq '2.5.29.37'}).EnhancedKeyUsages.Value -notcontains '1.3.6.1.5.5.7.3.1'){throw 'certificate_invalid'}
+          $hash=[BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash($raw)).Replace('-','')
+          $dir=Join-Path $env:LOCALAPPDATA 'SIIAC97\Trust'
+          [void][IO.Directory]::CreateDirectory($dir)
+          $file=Join-Path $dir 'SIIAC97.cer'
+          if(!(Test-Path $file)){[IO.File]::WriteAllBytes($file,$raw)}
+          if((Get-FileHash $file).Hash -ne $hash){throw 'pin_conflict'}
+          $drivers=@(Get-OdbcDriver -Platform '64-bit'|Where-Object Name -like 'ODBC Driver 18*')
+          $ole=@(Get-Item "$env:SystemRoot\System32\msoledbsql*.dll" -ErrorAction SilentlyContinue|ForEach-Object {$_.VersionInfo.ProductVersion})
+          Write-Output "CERT97 sha256=$hash odbc=$($drivers.Count) ole=$($ole -join ',')"
+          python -I -B -c "import pyodbc; print('CERT97 driver',pyodbc.drivers()[-3:])"
