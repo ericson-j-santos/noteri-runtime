@@ -21,6 +21,177 @@ def capacity():
     def query(*args):
         return subprocess.run(args,capture_output=True).stdout.lower()
     print(json.dumps(dict(sql=x,services=y,shutdown=b'seshutdownprivilege' in query('whoami','/priv'),runner=b'actions.runner' in query('sc.exe','query','type=','service','state=','all','bufsize=','1000000'),task=TASK.lower().encode() in query('schtasks','/query','/fo','csv'),session=bool(os.getenv('SESSIONNAME')),interactive=bool(ctypes.windll.user32.GetShellWindow()))))
+MINUTES=1
+
+import time, subprocess, hashlib
+from tempfile import TemporaryDirectory
+
+def check(ok,label):
+    if not ok:raise RuntimeError(label)
+
+def runtime():
+    # Read the R7 profile without modifying any existing configuration.
+    with TemporaryDirectory() as td:
+        p=Path(td)/"profile.json"
+        p.write_text(json.dumps({"tag":TAG}))
+        saved=sys.argv
+        try:
+            sys.argv=["siiac_r7.py","run","--config",str(p)]
+            sys.path.insert(0,str(Path(__file__).resolve().parent))
+            import siiac_r7 as r
+        finally:
+            sys.argv=saved
+    check(r.T=="dbo."+TAG+"_" and r.N==1000000 and r.cfg["retry_seconds"]==2400,"scope")
+    return r
+
+def evidence():
+    r=runtime()
+    with closing(r.connect()) as c:
+        r.validate(c)
+        print(json.dumps([list(x) for x in c.execute(f"SELECT TOP 12 * FROM {r.T}events ORDER BY id DESC")],default=str))
+        r.status(c)
+
+def sql_step(r):
+    t=r.T
+    return f"""SET NOCOUNT ON; SET XACT_ABORT ON;
+IF DB_NAME()<>N'SIIAC_Lab_Dest' OR SERVERPROPERTY('MachineName')<>N'Noteri' THROW 52810,'scope',1;
+DECLARE @rc int,@p int,@boot datetime2,@state varchar(20),@until datetime2;
+EXEC @rc=sys.sp_getapplock @Resource='{t}writer',@LockMode='Exclusive',@LockOwner='Session',@LockTimeout=0;
+IF @rc<0 RETURN;
+SELECT @state=phase,@until=deadline FROM {t}control WHERE id=1;
+IF @state NOT IN ('RUN','STOP_TEST','BOOT_TEST') OR @until<=SYSUTCDATETIME() RETURN;
+IF NOT EXISTS(SELECT 1 FROM sys.servers WHERE name='R52_954' AND is_rpc_out_enabled=1 AND is_remote_proc_transaction_promotion_enabled=0 AND provider_string LIKE '%Encrypt=Strict;ServerCertificate=%') THROW 52811,'certificate',1;
+SELECT @boot=DATEADD(second,-CONVERT(int,ms_ticks/1000),SYSUTCDATETIME()) FROM sys.dm_os_sys_info;
+SELECT @p=ISNULL(MAX(hi),0) FROM {t}batch;
+IF @state='BOOT_TEST' AND EXISTS(SELECT 1 FROM {t}control WHERE DATEDIFF(second,boot,@boot)<60) RETURN;
+IF @state='BOOT_TEST' UPDATE {t}control SET phase='RUN' WHERE id=1;
+INSERT {t}events VALUES('start',@p,@@SPID,@boot,SYSUTCDATETIME());
+WHILE @p<{r.N}
+BEGIN
+ IF SYSUTCDATETIME()>=@until THROW 52812,'expired',1;
+ EXEC {r.P} @p;
+ IF @p>=(SELECT MAX(hi) FROM {t}batch) THROW 52813,'stalled',1;
+ SELECT @p=MAX(hi) FROM {t}batch;
+ IF @state='STOP_TEST' AND @p>=200000
+ BEGIN
+  UPDATE {t}control SET phase='RUN' WHERE id=1;
+  INSERT {t}events VALUES('stop_ready',@p,@@SPID,@boot,SYSUTCDATETIME());
+  WAITFOR DELAY '00:02:00';
+  UPDATE {t}control SET phase='BLOCKED' WHERE id=1;
+  THROW 52814,'missed stop',1;
+ END;
+ IF @p>=600000 AND EXISTS(SELECT 1 FROM {t}control WHERE reboot=1 AND phase='RUN')
+ BEGIN
+  UPDATE {t}control SET phase='BOOT_TEST',boot=@boot,reboot=0 WHERE id=1;
+  INSERT {t}events VALUES('boot_ready',@p,@@SPID,@boot,SYSUTCDATETIME());
+  RETURN;
+ END;
+END;
+DECLARE @cut bigint=ISNULL((SELECT MAX(id) FROM {t}cuts),0);
+IF @cut=0
+BEGIN
+{r.delta_sql(0)}
+END;
+IF ISNULL((SELECT MAX(id) FROM {t}cuts),0)<>4707 THROW 52815,'cut',1;
+UPDATE {t}control SET phase='LOADED' WHERE id=1;
+INSERT {t}events VALUES('loaded',@p,@@SPID,@boot,SYSUTCDATETIME());"""
+
+def setup(reboot):
+    r=runtime()
+    with closing(r.connect()) as c:
+        r.lock(c)
+        r.guard(c)
+        r.install(c)
+        check(r.position(c)==0 and not r.scalar(c,"SELECT COUNT(*) FROM msdb.dbo.sysjobs WHERE name=?",TASK),"profile occupied")
+        check(r.scalar(c,"SELECT COUNT(*) FROM sys.dm_server_services WHERE startup_type_desc='Automatic' AND status_desc='Running' AND servicename LIKE 'SQL Server Agent%'")==1,"agent")
+        step=sql_step(r)
+        t=r.T
+        sql=f"""SET XACT_ABORT ON; SET NOCOUNT ON; BEGIN TRAN;
+CREATE TABLE {t}control(id int PRIMARY KEY,phase varchar(20),boot datetime2,reboot bit,deadline datetime2);
+CREATE TABLE {t}events(id int IDENTITY PRIMARY KEY,kind varchar(32),pos int,session_id int,boot datetime2,instant datetime2);
+INSERT {t}control VALUES(1,'STOP_TEST',NULL,{int(reboot)},DATEADD(second,{r.cfg['retry_seconds']},SYSUTCDATETIME()));
+DECLARE @job uniqueidentifier,@rc int,@cmd nvarchar(max)=?,@freq int={MINUTES};
+EXEC @rc=msdb.dbo.sp_add_job @job_name=N'{TASK}',@enabled=1,@description=N'SIIAC R7.1 synthetic recovery #97',@job_id=@job OUTPUT;
+IF @rc<>0 THROW 52821,'job',1;
+EXEC @rc=msdb.dbo.sp_add_jobstep @job_id=@job,@step_name=N'R71',@subsystem=N'TSQL',@database_name=N'SIIAC_Lab_Dest',@command=@cmd;
+IF @rc<>0 THROW 52822,'step',1;
+EXEC @rc=msdb.dbo.sp_add_jobschedule @job_id=@job,@name=N'{TASK}-minute',@freq_type=4,@freq_interval=1,@freq_subday_type=4,@freq_subday_interval=@freq;
+IF @rc<>0 THROW 52823,'schedule',1;
+EXEC @rc=msdb.dbo.sp_add_jobserver @job_id=@job;
+IF @rc<>0 THROW 52824,'server',1;
+COMMIT;"""
+        r.execsql(c,sql,step)
+        check(r.scalar(c,"SELECT command FROM msdb.dbo.sysjobsteps s JOIN msdb.dbo.sysjobs j ON s.job_id=j.job_id WHERE j.name=?",TASK).replace("\r","")==step,"command")
+    print("installed",flush=True)
+    stop_test()
+
+def stop_test():
+    r=runtime()
+    t=r.T
+    with closing(r.connect()) as c:
+        for _ in range(210):
+            row=c.execute(f"SELECT TOP 1 pos,session_id FROM {t}events WHERE kind='stop_ready' ORDER BY id DESC").fetchone()
+            if row:break
+            time.sleep(1)
+        if not row:
+            print(list(c.execute("SELECT TOP 1 h.run_status,h.sql_message_id,LEFT(h.message,350) FROM msdb.dbo.sysjobhistory h JOIN msdb.dbo.sysjobs j ON j.job_id=h.job_id WHERE j.name=? AND h.step_id=1 ORDER BY instance_id DESC",TASK)))
+            raise RuntimeError("missing stop point")
+        p,sid=map(int,row)
+        check(0<p<r.N and r.position(c)==p and sid>0,"point")
+        r.execsql(c,f"""IF NOT EXISTS(SELECT 1 FROM sys.dm_exec_sessions s JOIN sys.dm_exec_requests d ON s.session_id=d.session_id
+JOIN msdb.dbo.sysjobs j ON s.program_name LIKE 'SQLAgent - TSQL JobStep (Job '+master.dbo.fn_varbintohexstr(CONVERT(binary(16),j.job_id))+' : Step 1)%'
+WHERE j.name=N'{TASK}' AND d.database_id=DB_ID() AND s.session_id={sid} AND d.wait_type='WAITFOR' AND d.open_transaction_count=0)
+THROW 52830,'wrong session',1;
+KILL {sid};""")
+        print("monitor_stopped",p,sid,flush=True)
+        for _ in range(200):
+            if r.position(c)>p:break
+            time.sleep(1)
+        check(r.scalar(c,f"SELECT COUNT(*) FROM {t}events WHERE kind='start' AND pos=?",p)==1 and r.scalar(c,f"SELECT COUNT(*) FROM {t}batch WHERE lo=?",p+1)==1,"no recovery")
+        print("automatic",p+1,flush=True)
+    evidence()
+
+def audit():
+    # Independently retrieve current state from the live linked server.
+    import hashlib
+    r=runtime()
+    with closing(r.connect()) as db:
+        r.guard(db)
+        r.lock(db)
+        r.validate(db)
+        db.timeout=480
+        # Read via the allowed changes view instead of direct log access.
+        version="EXEC ('SELECT MAX(version_id) FROM dbo.R6297_Changes') AT [R52_954]"
+        check(r.scalar(db,version)==4707,"cut")
+        db.execute(f"CREATE TABLE #live(seq int PRIMARY KEY,{r.D})").close()
+        db.execute(f"INSERT #live EXEC ('SELECT seq,{r.F} FROM dbo.R6297_Live') AT [R52_954]").close()
+        check(r.scalar(db,"SELECT COUNT(*) FROM #live")==1000000,"source")
+        check(r.scalar(db,f"SELECT COUNT(*) FROM {r.T}contracts WHERE active=1")==1000000,"active")
+        for left,right in [("#live",r.T+"contracts WHERE active=1"),(r.T+"contracts WHERE active=1","#live")]:
+            columns="seq,"+",".join("CONVERT(varbinary(512),"+k+")" for k in r.FIELDS)
+            check(not r.scalar(db,f"SELECT COUNT_BIG(*) FROM (SELECT {columns} FROM {left} EXCEPT SELECT {columns} FROM {right}) q(seq,{r.F})"),"difference")
+        check(r.scalar(db,version)==4707,"source drift")
+        print("independent=1000000 delta=0")
+        r.verify(db)
+
+def finish():
+    r=runtime()
+    with closing(r.connect()) as c:
+        phase=r.scalar(c,f"SELECT phase FROM {r.T}control WHERE id=1")
+        check(phase=="LOADED","pending "+phase)
+        before=r.scalar(c,f"SELECT COUNT(*) FROM {r.T}batch")
+    r.run()
+    with closing(r.connect()) as c:
+        check(before==r.scalar(c,f"SELECT COUNT(*) FROM {r.T}batch"),"replay")
+        print("replay",before)
+    evidence()
+    audit()
+    with closing(r.connect()) as c:
+        check(r.scalar(c,"SELECT command FROM msdb.dbo.sysjobsteps s JOIN msdb.dbo.sysjobs j ON s.job_id=j.job_id WHERE j.name=?",TASK).replace("\r","")==sql_step(r),"drift")
+        r.execsql(c,"EXEC msdb.dbo.sp_update_job @job_name=?,@enabled=0",TASK)
+        check(r.scalar(c,"SELECT enabled FROM msdb.dbo.sysjobs WHERE name=?",TASK)==0,"disable")
+        print("verified_idle")
+
 if __name__=="__main__":
-    if os.environ.get("COMPUTERNAME","").lower()!=HOST:raise SystemExit(78)
-    {"capacity":capacity,"inspect":inspect}[sys.argv[1]]()
+    check(os.environ.get("COMPUTERNAME","").lower()==HOST,"host")
+    {"capacity":capacity,"inspect":inspect,"setup":lambda:setup(False),"full":lambda:setup(True),"evidence":evidence,"finish":finish,"audit":audit}[sys.argv[1]]()
