@@ -106,7 +106,9 @@ def runner_running() -> bool:
         timeout=20,
         check=False,
     )
-    return result.returncode == 0 and "runner.listener.exe" in result.stdout.casefold()
+    if result.returncode != 0:
+        raise WatchdogError("runner_probe_failed")
+    return "runner.listener.exe" in result.stdout.casefold()
 
 
 def start_runner(runner_home: Path, timeout_seconds: float = 15.0) -> bool:
@@ -161,6 +163,78 @@ def runtime_profile() -> str:
     return "UNVERIFIED"
 
 
+# 01 Parâmetros. O provedor protegido entrega a sessão e a aprovação vigente.
+REPO1705 = "ericson-j-santos/desktop-pc24x7-runtime"
+RUN1705 = 53042268835
+HEAD1705 = "431e8962452c90977b4ee65fc8ddb7351467d097"
+NAMES1705 = {"Linux":"Portable Linux compile and tests","Windows":"Python compile and tests"}
+INTERVAL1705 = 300
+_next1705 = 0.0
+
+# 02 Processamento. Sem shell, credenciais, registro direto ou reexecução.
+def maintain1705(provider):
+    global _next1705
+    if runtime_profile() != "NORMAL" or require_noteri().upper() != "NOTERI":
+        return "paused"
+    now = time.monotonic()
+    if now < _next1705:
+        return "deferred"
+    _next1705 = now + INTERVAL1705
+    if provider is None:
+        return "provider_missing"
+    with provider.exclusive_snapshot(REPO1705, RUN1705, timeout=5) as session:
+        r, jobs, approval = session.run, session.jobs, session.approval
+        attempt = r["run_attempt"]
+        if (session.repository != REPO1705 or r["id"] != RUN1705 or
+            r["path"] != ".github/workflows/ci.yml" or r["head_sha"] != HEAD1705 or
+            type(attempt) is not int or attempt < 2 or r["status"] not in ("queued","in_progress")
+            or r.get("conclusion") is not None or len(jobs)!=2 or session.verified is not True):
+            return "inactive"
+        pair = {}
+        for osname,name in NAMES1705.items():
+            matches = [j for j in jobs if j["name"]==name]
+            if len(matches)!=1:
+                return "ambiguous"
+            j = matches[0]
+            if (j["run_attempt"]!=attempt or j["run_id"]!=RUN1705 or j["head_sha"]!=HEAD1705
+                or type(j["id"]) is not int or j["id"]<=0 or
+                sorted(j["labels"])!=sorted(["self-hosted",osname,"isolated-ci"])):
+                return "invalid_job"
+            pair[osname]=j
+        ids = {s:j["id"] for s,j in pair.items()}
+        if (len(set(ids.values()))!=2 or approval != dict(attempt=attempt,jobs=ids)
+            or not time.time() < session.expires <= time.time()+300):
+            return "approval_required"
+        result = {}
+        for s,j in pair.items():
+            result[s]="skip"
+            if j["status"]!="queued" or j.get("conclusion") is not None:
+                continue
+            try:
+                x=session.inspect(s)
+                if (any(x[k] is not True for k in ("verified","complete","isolated","exactJobAdmission"))
+                    or x["pending"] is not False or x["hosted"] is not False or x["cost"]!=0):
+                    result[s]="blocked"
+                    continue
+                if x["count"]==1 and x["localCount"]==1 and x["sameIdentity"] is True:
+                    result[s]="existing" if x["online"] else "offline_requires_review"
+                    continue
+                if x["count"]!=0 or x["localCount"]!=0:
+                    result[s]="conflict"
+                    continue
+                if runtime_profile()!="NORMAL" or time.time()>=session.expires:
+                    result[s]="expired"
+                    continue
+                # Provedor deve reler fila e reserva persistente antes de emitir.
+                session.request_once(operation="REGISTER_ISOLATED_1705",repository=REPO1705,
+                    run_id=RUN1705,head_sha=HEAD1705,attempt=attempt,job_id=j["id"],
+                    system=s,replace=False,restart=False,registration_only=True)
+                result[s]="await_independent_readback"
+            except Exception:
+                result[s]="blocked"
+        return result
+
+
 def cycle(runner_home: Path) -> dict[str, Any]:
     host = require_noteri()
     profile = runtime_profile()
@@ -206,6 +280,10 @@ def cycle(runner_home: Path) -> dict[str, Any]:
         "reboot_performed": False,
         "observed_at": now_iso(),
     }
+    try:
+        payload["maintenance1705"] = maintain1705(sys.modules.get("pc24x7_session"))
+    except Exception:
+        payload["maintenance1705"] = "blocked"
     atomic_json(state_path(), payload)
     return payload
 
@@ -690,13 +768,36 @@ def install(repo_root: Path, runner_home: Path, source_sha: str, confirm: str) -
     }
 
 
+def guarded_cycle(runner_home: Path, max_attempts: int = 3) -> dict[str, Any]:
+    """Bound retries to transient IO errors. Never infer a missing runner from a timeout."""
+    for attempt in range(1, max_attempts + 1):
+        try:
+            return cycle(runner_home)
+        except Exception as exc:
+            code = getattr(exc, "winerror", None)
+            transient = isinstance(exc, subprocess.TimeoutExpired) or (
+                isinstance(exc, OSError) and code in (32, 33, 121, 170)
+            )
+            try:
+                atomic_json(runtime_root() / "last_failure.json", {
+                    "observed_at": now_iso(), "type": type(exc).__name__,
+                    "winerror": code, "attempt": attempt, "transient": transient,
+                })
+            except OSError:
+                pass
+            if not transient or attempt >= max_attempts:
+                raise
+            time.sleep(2 ** (attempt - 1))
+    raise ValueError("max_attempts")
+
+
 def watch(runner_home: Path, interval_seconds: int) -> int:
     require_noteri()
     validate_runner_home(runner_home)
     interval = max(5, min(interval_seconds, 300))
     retry_delay = interval
     while True:
-        result = cycle(runner_home)
+        result = guarded_cycle(runner_home)
         if result.get("profile") == "NORMAL" and not result.get("ok"):
             retry_delay = min(300, max(interval, retry_delay * 2))
         else:
