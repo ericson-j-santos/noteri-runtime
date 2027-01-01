@@ -325,11 +325,16 @@ jobs:
         shell: powershell
         run: |
           if ($env:COMPUTERNAME -ne 'Noteri' -or (git rev-parse HEAD).Trim() -ne $env:GITHUB_SHA) { throw 'wrong_target' }
-          python -I -B scripts/siiac_r7.py regress
+          python -I -B scripts/siiac_r7.py status
+          if ($LASTEXITCODE) { throw 'legacy' }
+          '{"tag":"R7097Monitor"}' | Set-Content -Encoding Ascii monitor.json
+          python -I -B scripts/siiac_r7.py regress --config monitor.json
           if ($LASTEXITCODE) { throw 'lab_failed' }
       - name: Separate SQL readback
         shell: powershell
         run: |
-          python -I -B scripts/siiac_r7.py verify
+          python -I -B scripts/siiac_r7.py run --config monitor.json
+          if ($LASTEXITCODE) { throw 'default_run' }
+          python -I -B scripts/siiac_r7.py verify --config monitor.json
           if ($LASTEXITCODE) { throw 'readback_failed' }
 
