@@ -144,7 +144,7 @@ def stop_test():
     t=r.T
     with closing(r.connect()) as c:
         for _ in range(210):
-            row=c.execute(f"SELECT TOP 1 pos,session_id FROM {t}events WHERE kind='stop_ready' AND id>(SELECT MAX(id) FROM {t}events WHERE kind='start') ORDER BY id DESC").fetchone()
+            row=c.execute(f"SELECT TOP 1 pos,session_id FROM {t}events WHERE kind='stop_ready' AND instant>DATEADD(second,-60,SYSUTCDATETIME()) AND id>(SELECT MAX(id) FROM {t}events WHERE kind='start') ORDER BY id DESC").fetchone()
             if row:break
             time.sleep(1)
         if not row:
@@ -152,11 +152,12 @@ def stop_test():
             raise RuntimeError("missing stop point")
         p,sid=map(int,row)
         check(0<p<r.N and r.position(c)==p and sid>0,"point")
+        time.sleep(2)
         r.execsql(c,f"""IF NOT EXISTS(SELECT 1 FROM sys.dm_exec_sessions s JOIN sys.dm_exec_requests d ON s.session_id=d.session_id
-JOIN msdb.dbo.sysjobs j ON s.program_name LIKE 'SQLAgent - TSQL JobStep (Job '+master.dbo.fn_varbintohexstr(CONVERT(binary(16),j.job_id))+' : Step 1)%'
+JOIN msdb.dbo.sysjobs j ON CHARINDEX(CONVERT(varchar(32),CONVERT(binary(16),j.job_id),2),UPPER(s.program_name))>0
 WHERE j.name=N'{TASK}' AND d.database_id=DB_ID() AND s.session_id={sid} AND d.wait_type='WAITFOR' AND d.open_transaction_count=0)
 THROW 52830,'wrong session',1;
-KILL {sid};""")
+EXEC msdb.dbo.sp_stop_job @job_name=N'{TASK}';""")
         print("monitor_stopped",p,sid,flush=True)
         for _ in range(200):
             if r.position(c)>p:break
