@@ -349,11 +349,11 @@ jobs:
           $s=$raw[-1]|ConvertFrom-Json
           Write-Output "R71 session=$($s.result) code=$($s.code) reason=$($s.reason) state=$($s.state_validated) version=$($s.runner_version_preflight.ok)"
           if($rc -or $s.result -ne 'SESSION_LAUNCH_OK' -or $s.head -ne $env:GITHUB_SHA -or $s.state_validated -ne $true -or $s.runner_version_preflight.ok -ne $true){throw 'session_blocked'}
-          $req=@('run','--cwd',$s.target_path,'--session-id',$s.session_id,'--risk','2','--timeout','800','--expected-head',$env:GITHUB_SHA,'--','python','-B',(Join-Path $s.target_path 'scripts/siiac_r71.py'),'stage')
+          $req=@('run','--cwd',$s.target_path,'--session-id',$s.session_id,'--risk','2','--timeout','510','--expected-head',$env:GITHUB_SHA,'--','python','-B',(Join-Path $s.target_path 'scripts/siiac_r71.py'),'recover')
           $out=@(& python -B (Join-Path $rules 'scripts/command_gateway.py') @opts @req)
           $rc=$LASTEXITCODE
           $e=$out[-1]|ConvertFrom-Json
-          if($rc){Write-Output ("R71 diagnostics=" + (($e.stderr -split [Environment]::NewLine | Select-Object -Last 4) -join ' '))}
+          if($rc){Write-Output "R71 prior=$($e.stdout)";Write-Output ("R71 diagnostics=" + (($e.stderr -split [Environment]::NewLine | Select-Object -Last 4) -join ' '))}
           Write-Output "R71 gateway=$($e.result) code=$($e.command_exit_code) reason=$($e.reason)"
           if($rc -or $e.result -ne 'ok' -or $e.command_exit_code -ne 0 -or $e.state_changed -ne $false -or $e.correlation_id -ne $cid){throw 'gateway_blocked'}
           Write-Output "R71 $($e.stdout)"
