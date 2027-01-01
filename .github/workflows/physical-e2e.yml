@@ -5,7 +5,7 @@ on:
       mode:
         type: choice
         required: true
-        options: [inventory]
+        options: [inventory, upgrade-preflight]
 permissions:
   contents: read
 concurrency:
@@ -14,7 +14,7 @@ concurrency:
 jobs:
   inventory:
     name: Noteri A2 governed read-only inventory
-    if: github.actor == 'ericson-j-santos' && github.triggering_actor == github.actor && github.ref == 'refs/heads/ops/a2-1705-maintenance' && github.repository == 'ericson-j-santos/noteri-runtime' && github.run_attempt == '1' && inputs.mode == 'inventory'
+    if: github.actor == 'ericson-j-santos' && github.triggering_actor == github.actor && github.ref == 'refs/heads/ops/a2-1705-maintenance' && github.repository == 'ericson-j-santos/noteri-runtime' && github.run_attempt == '1' && (inputs.mode == 'inventory' || inputs.mode == 'upgrade-preflight')
     runs-on: [self-hosted, Windows, X64, noteri, reqsys-dev]
     timeout-minutes: 7
     env:
@@ -108,7 +108,110 @@ jobs:
           $report | Add-Member -NotePropertyName rules_sha -NotePropertyValue $env:RULES_SHA
           $report | Add-Member -NotePropertyName run_id -NotePropertyValue $env:GITHUB_RUN_ID
           $report | Add-Member -NotePropertyName run_attempt -NotePropertyValue $env:GITHUB_RUN_ATTEMPT
-          $safe = $report | Select-Object result,correlation_id,source_workflow_sha,expected_sha,rules_sha,source_sha_verified,state_changed,production_touched,installation_authorized,ready_for_builder,task_action_verified,installed_source_sha,installed_release_sha256,task_definition_sha256,installed_attested,live_task_s4u,run_id,run_attempt
+          $safe = $report | Select-Object result,correlation_id,source_workflow_sha,expected_sha,rules_sha,source_sha_verified,state_changed,production_touched,installation_authorized,ready_for_builder,task_action_verified,installed_source_sha,installed_release_sha256,task_definition_sha256,installed_attested,live_task_s4u,profile,run_id,run_attempt
           $bytes = [Text.Encoding]::UTF8.GetBytes(($safe | ConvertTo-Json -Compress))
           $digest = [BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash($bytes)).Replace('-','').ToLowerInvariant()
           Write-Output "A2_READBACK $digest $([Convert]::ToBase64String($bytes))"
+          "receipt_b64=$([Convert]::ToBase64String($bytes))" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding ascii -Append
+      - name: Check A2 applicability without modifying the task
+        id: upgrade_preflight
+        if: inputs.mode == 'upgrade-preflight'
+        shell: powershell
+        env:
+          TARGET_PATH: ${{ steps.session.outputs.target }}
+          SESSION_ID: ${{ steps.session.outputs.session }}
+          INVENTORY_RECEIPT_B64: ${{ steps.inventory.outputs.receipt_b64 }}
+          GH_TOKEN: ''
+          GITHUB_TOKEN: ''
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $oldSha = '0ffc674c005ab9118668ab7ae55955b047c15d54'
+          $oldDigest = '7699e2088d888d6c22a753f71bd7f238b907509f9ee9db0abdbd3565bfda915d'
+          $inventory = [System.Text.Encoding]::UTF8.GetString(
+            [Convert]::FromBase64String($env:INVENTORY_RECEIPT_B64)) | ConvertFrom-Json
+          if ($inventory.task_definition_sha256 -ne '0c9ed426f31eb6898ec2b5808c46713f47d6be41b233a10a30e28c64c0cc8a24' -or $inventory.installed_source_sha -ne $oldSha -or
+              $inventory.installed_release_sha256 -ne $oldDigest -or
+              $inventory.task_action_verified -ne $true -or
+              $inventory.live_task_s4u -ne $true -or
+              $inventory.profile -ne 'NORMAL') {
+            throw 'NOTERI_WATCHDOG_UPGRADE_PRECONDITIONS_BLOCKED'
+          }
+          $source = Join-Path $env:TARGET_PATH 'scripts/noteri_control_plane_watchdog.py'
+          if (-not (Test-Path -LiteralPath $source -PathType Leaf)) {
+            throw 'NOTERI_WATCHDOG_UPGRADE_TARGET_MISSING'
+          }
+          $targetDigest = (Get-FileHash -LiteralPath $source -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($targetDigest -notmatch '^[0-9a-f]{64}$') {
+            throw 'NOTERI_WATCHDOG_UPGRADE_TARGET_DIGEST_INVALID'
+          }
+          $rules = Join-Path $env:GITHUB_WORKSPACE '_rules'
+          $args = @('--policy', (Join-Path $rules 'config/command-gateway.policy.json'),
+            '--correlation-id', $env:CORRELATION_ID,
+            'run', '--cwd', $env:TARGET_PATH,
+            '--session-id', $env:SESSION_ID, '--risk', '1', '--timeout', '45',
+            '--expected-head', $env:GITHUB_SHA, '--',
+            'python3', '-B', (Join-Path $env:TARGET_PATH 'scripts/noteri_watchdog_transactional_upgrade.py'),
+            '--repo-root', $env:TARGET_PATH,
+            '--old-sha', $oldSha, '--old-digest', $oldDigest,
+            '--target-sha', $env:GITHUB_SHA, '--target-digest', $targetDigest,
+            '--correlation-id', $env:CORRELATION_ID, '--mode', 'preflight')
+          $raw = @(& python3 -B (Join-Path $rules 'scripts/command_gateway.py') @args)
+          $gatewayExit = $LASTEXITCODE
+          if (-not $raw) {
+            throw 'NOTERI_WATCHDOG_UPGRADE_PREFLIGHT_GATEWAY_EMPTY'
+          }
+          $envelope = @($raw)[-1] | ConvertFrom-Json
+          if ($gatewayExit -ne 0 -or $envelope.result -ne 'ok' -or
+              $envelope.gateway_exit_code -ne 0 -or $envelope.command_exit_code -ne 0) {
+            # Nunca publicar a saida bruta do Gateway, stderr ou caminhos locais.
+            $reason = 'GATEWAY_OR_COMMAND_BLOCKED'
+            try {
+              $blocked = $envelope.stdout | ConvertFrom-Json
+              if ($blocked.result -eq 'BLOCKED' -and
+                  $blocked.reason -is [string] -and
+                  $blocked.reason -cmatch '^[A-Z][A-Z0-9_]{3,80}$') {
+                $reason = $blocked.reason
+              }
+            } catch { }
+            throw "NOTERI_WATCHDOG_UPGRADE_PREFLIGHT_$reason"
+          }
+          if ($envelope.result -ne 'ok' -or
+              $envelope.gateway_exit_code -ne 0 -or
+              $envelope.command_exit_code -ne 0 -or
+              $envelope.state_changed -ne $false) {
+            throw 'NOTERI_WATCHDOG_UPGRADE_PREFLIGHT_GATEWAY_INVALID'
+          }
+          $report = $envelope.stdout | ConvertFrom-Json
+          if ($report.result -ne 'PREFLIGHT_OK_NOT_AUTHORIZED' -or
+              $report.state_changed -ne $false -or
+              $report.target_sha -ne $env:GITHUB_SHA -or
+              $report.old_sha -ne $oldSha) {
+            throw 'NOTERI_WATCHDOG_UPGRADE_PREFLIGHT_REPORT_INVALID'
+          }
+          $receipt = @{
+            result = $report.result
+            source_workflow_sha = $env:GITHUB_SHA
+            rules_sha = $env:RULES_SHA
+            old_sha = $oldSha
+            old_digest = $oldDigest
+            target_sha = $env:GITHUB_SHA
+            target_digest = $targetDigest
+            profile = $inventory.profile
+            task_action_verified = $true
+            session_gateway_verified = $true
+            state_changed = $false
+            installation_authorized = $false
+            run_id = $env:GITHUB_RUN_ID
+            run_attempt = $env:GITHUB_RUN_ATTEMPT
+            correlation_id = $env:CORRELATION_ID
+          }
+          $json = [string]($receipt | ConvertTo-Json -Compress)
+          $bytes = [System.Text.Encoding]::UTF8.GetBytes($json)
+          if ($bytes.Length -gt 4096 -or $bytes.Length -lt 150) {
+            throw 'NOTERI_WATCHDOG_UPGRADE_RECEIPT_SIZE_INVALID'
+          }
+          $digest = (Get-FileHash -InputStream ([System.IO.MemoryStream]::new($bytes)) -Algorithm SHA256).Hash.ToLowerInvariant()
+          "preflight_receipt_b64=$([System.Convert]::ToBase64String($bytes))" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding ascii -Append
+          "preflight_receipt_sha256=$digest" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding ascii -Append
+          Write-Output "A2_PREFLIGHT $digest $([Convert]::ToBase64String($bytes))"
+
