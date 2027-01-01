@@ -435,9 +435,9 @@ jobs:
            IF (SELECT MAX(fim) FROM dbo.R6297_marco)<>1000000 OR NOT EXISTS(SELECT 1 FROM dbo.R6297_marco WHERE fim=1000000) THROW 52202,'baseline',1;
            IF EXISTS(SELECT 1 FROM dbo.R6297_resultado WHERE id=@versao) RETURN;
            DECLARE @rows int=0,@lock int;
-           SELECT DISTINCT RIGHT('0000000'+CONVERT(varchar(7),seq),7) f01 INTO #keys97 FROM #changes;
+           SELECT DISTINCT RIGHT('0000000'+CONVERT(varchar(7),seq),7) f01 INTO #keys97 FROM #dirty;
            CREATE UNIQUE CLUSTERED INDEX IX_dirty ON #keys97(f01);
-           IF NOT EXISTS(SELECT 1 FROM #keys97) OR EXISTS(SELECT 1 FROM #fonte f LEFT JOIN #changes d ON f.seq=d.seq WHERE d.seq IS NULL OR f.f01<>RIGHT('0000000'+CONVERT(varchar(7),f.seq),7)) THROW 52203,'delta',1;
+           IF NOT EXISTS(SELECT 1 FROM #keys97) OR EXISTS(SELECT 1 FROM #fonte f LEFT JOIN #dirty d ON f.seq=d.seq WHERE d.seq IS NULL OR f.f01<>RIGHT('0000000'+CONVERT(varchar(7),f.seq),7)) THROW 52203,'delta',1;
            BEGIN TRAN;
            EXEC @lock=sys.sp_getapplock @Resource='R6297_carga',@LockMode='Exclusive',@LockOwner='Transaction',@LockTimeout=10000;
            IF @lock<0 THROW 52204,'lock',1;
@@ -467,6 +467,7 @@ jobs:
           if c.execute("SELECT OBJECT_ID('dbo.SIIAC2_reconciliar_R6297')").fetchval() is None:c.execute(DELTA)
           require(c.execute("SELECT OBJECT_DEFINITION(OBJECT_ID('dbo.SIIAC2_reconciliar_R6297'))").fetchval().replace(chr(13),'').strip()==DELTA.strip(),'version')
           emit(installed=2,position=last(c))
+          c))
           
           # 01 Parametros
           expected=4000
