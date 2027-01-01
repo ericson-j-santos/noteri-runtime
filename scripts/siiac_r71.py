@@ -216,6 +216,10 @@ def stage():
         r.execsql(c,r.delta_sql(0).split("SELECT * INTO #s")[0])
         check(r.scalar(c,f"SELECT COUNT(*) FROM {t}stage WHERE prior=0 AND version_id<=4707")==4552 and r.scalar(c,cut)==4707,"cut")
         r.execsql(c,r.SQL.replace("CREATE PROCEDURE","ALTER PROCEDURE",1))
+        installed=r.scalar(c,"SELECT OBJECT_DEFINITION(OBJECT_ID(?))",r.P).replace(chr(13),"").strip()
+        check(installed in (r.SQL.strip(),r.SQL.replace("CREATE PROCEDURE","ALTER PROCEDURE",1).strip()),"local procedure mismatch")
+        r.modules[r.P]=installed
+        r.validate(c)
         step=sql_step(r)
         check(" EXEC (" not in step,"remote in step")
         r.execsql(c,"EXEC msdb.dbo.sp_update_jobstep @job_name=?,@step_id=1,@command=?",TASK,step)
