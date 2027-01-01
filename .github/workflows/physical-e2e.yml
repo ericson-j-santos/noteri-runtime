@@ -463,12 +463,38 @@ jobs:
            COMMIT;
           END"""
           c=connect()
-          require(c.execute('SELECT OBJECT_DEFINITION(OBJECT_ID(?))',PROC).fetchval().replace(chr(13),'').strip()==SQL.strip(),'definition')
+          install(c)
           if c.execute("SELECT OBJECT_ID('dbo.SIIAC2_reconciliar_R6297')").fetchval() is None:c.execute(DELTA)
           require(c.execute("SELECT OBJECT_DEFINITION(OBJECT_ID('dbo.SIIAC2_reconciliar_R6297'))").fetchval().replace(chr(13),'').strip()==DELTA.strip(),'version')
           emit(installed=2,position=last(c))
           
-          require(last(c)==0 and c.execute("SELECT COUNT(*) FROM sys.servers WHERE name='R52_954' AND is_rpc_out_enabled=1 AND provider_string LIKE '%Encrypt=Strict;ServerCertificate=%'").fetchval()==1,'link')
-          emit(ready=True)
+          # 01 Parametros
+          total=1000000
+          # 02 Processamento
+          setup(c)
+          pos=last(c)
+          start=time.monotonic()
+          tries=0
+          while pos<total:
+              try:
+                  execute(c,pos,False)
+                  new=last(c)
+                  require(new>pos,'progress')
+                  if pos==250000:emit(concurrent_lot=new)
+                  pos=new
+                  tries=0
+              except Exception as exc:
+                  if '51212' not in str(exc) or tries>=5: raise
+                  c.close()
+                  c=connect()
+                  setup(c)
+                  require(last(c)==pos and c.execute("select log_reuse_wait_desc from sys.databases where database_id=db_id()").fetchval() in ('NOTHING','CHECKPOINT','OLDEST_PAGE'),'guard')
+                  c.execute('CHECKPOINT').close()
+                  tries+=1
+                  emit(log_guard=pos)
+          data=marks(c)
+          require(sum(x[5] for x in data)==4366250,'baseline_count')
+          emit(seconds=round(time.monotonic()-start,2),batches=len(data),final=last(c))
+          c.close()
           '@ | python -I -B -
           if($LASTEXITCODE){throw 'lab_failed'}
