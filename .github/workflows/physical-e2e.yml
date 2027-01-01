@@ -325,11 +325,11 @@ jobs:
         shell: powershell
         run: |
           if ($env:COMPUTERNAME -ne 'Noteri' -or (git rev-parse HEAD).Trim() -ne $env:GITHUB_SHA) { throw 'wrong_target' }
-          python -I -B scripts/siiac_r7_physical.py watch
+          python -I -B scripts/siiac_r7.py regress
           if ($LASTEXITCODE) { throw 'lab_failed' }
       - name: Separate SQL readback
         shell: powershell
         run: |
-          python -I -B scripts/siiac_r7_physical.py verify
+          python -I -B scripts/siiac_r7.py verify
           if ($LASTEXITCODE) { throw 'readback_failed' }
 
