@@ -467,7 +467,6 @@ jobs:
           if c.execute("SELECT OBJECT_ID('dbo.SIIAC2_reconciliar_R6297')").fetchval() is None:c.execute(DELTA)
           require(c.execute("SELECT OBJECT_DEFINITION(OBJECT_ID('dbo.SIIAC2_reconciliar_R6297'))").fetchval().replace(chr(13),'').strip()==DELTA.strip(),'version')
           emit(installed=2,position=last(c))
-          c))
           
           # 01 Parametros
           expected=4000
