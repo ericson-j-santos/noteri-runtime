@@ -179,7 +179,9 @@ def audit():
         version="EXEC ('SELECT MAX(version_id) FROM dbo.R6297_Changes') AT [R52_954]"
         check(r.scalar(db,version)==4707,"cut")
         db.execute(f"CREATE TABLE #live(seq int PRIMARY KEY,{r.D})").close()
-        db.execute(f"INSERT #live EXEC ('SELECT seq,{r.F} FROM dbo.R6297_Live') AT [R52_954]").close()
+        # Rebuild the reference on the source using anti-join and union, independent of the local updates.
+        source=f"SELECT b.seq,{','.join('b.'+k for k in r.FIELDS)} FROM dbo.R6297_Base b WHERE NOT EXISTS(SELECT 1 FROM dbo.R6297_Changes d WHERE d.dirty=b.seq) UNION ALL SELECT seq,{r.F} FROM dbo.R6297_Changes WHERE seq IS NOT NULL"
+        db.execute(f"INSERT #live EXEC ('{source}') AT [R52_954]").close()
         check(r.scalar(db,"SELECT COUNT(*) FROM #live")==1000000,"source")
         check(r.scalar(db,f"SELECT COUNT(*) FROM {r.T}contracts WHERE active=1")==1000000,"active")
         for left,right in [("#live",r.T+"contracts WHERE active=1"),(r.T+"contracts WHERE active=1","#live")]:
