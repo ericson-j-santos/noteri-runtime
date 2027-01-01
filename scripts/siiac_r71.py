@@ -42,6 +42,7 @@ def runtime():
         finally:
             sys.argv=saved
     check(r.T=="dbo."+TAG+"_" and r.N==1000000 and r.cfg["retry_seconds"]==2400,"scope")
+    if hasattr(r,"remote_sql"):return r
     r.remote_sql=r.SQL
     r.SQL=r.SQL.replace("INSERT #r EXEC (@q) AT [R52_954];",f"INSERT #r SELECT seq,{r.F} FROM {r.T}snapshot WHERE seq BETWEEN @last+1 AND @hi;")
     check(r.SQL!=r.remote_sql,"source drift")
@@ -101,12 +102,43 @@ END;
 IF ISNULL((SELECT MAX(id) FROM {t}cuts),0)<>4707 THROW 52815,'cut',1;
 UPDATE {t}control SET phase='LOADED' WHERE id=1;
 INSERT {t}events VALUES('loaded',@p,@@SPID,@boot,SYSUTCDATETIME());"""
+
+def setup(reboot):
+    r=runtime()
+    with closing(r.connect()) as c:
+        r.lock(c)
+        r.guard(c)
+        r.modules[r.P]=r.remote_sql
+        r.install(c)
+        check(r.position(c)==0 and not r.scalar(c,"SELECT COUNT(*) FROM msdb.dbo.sysjobs WHERE name=?",TASK),"profile occupied")
+        check(r.scalar(c,"SELECT COUNT(*) FROM sys.dm_server_services WHERE startup_type_desc='Automatic' AND status_desc='Running' AND servicename LIKE 'SQL Server Agent%'")==1,"agent")
+        step=sql_step(r)
+        t=r.T
+        sql=f"""SET XACT_ABORT ON; SET NOCOUNT ON; BEGIN TRAN;
+CREATE TABLE {t}control(id int PRIMARY KEY,phase varchar(20),boot datetime2,reboot bit,deadline datetime2);
+CREATE TABLE {t}events(id int IDENTITY PRIMARY KEY,kind varchar(32),pos int,session_id int,boot datetime2,instant datetime2);
+INSERT {t}control VALUES(1,'STOP_TEST',NULL,{int(reboot)},DATEADD(second,{r.cfg['retry_seconds']},SYSUTCDATETIME()));
+DECLARE @job uniqueidentifier,@rc int,@cmd nvarchar(max)=?,@freq int={MINUTES};
+EXEC @rc=msdb.dbo.sp_add_job @job_name=N'{TASK}',@enabled=0,@description=N'SIIAC R7.1 synthetic recovery #97',@job_id=@job OUTPUT;
+IF @rc<>0 THROW 52821,'job',1;
+EXEC @rc=msdb.dbo.sp_add_jobstep @job_id=@job,@step_name=N'R71',@subsystem=N'TSQL',@database_name=N'SIIAC_Lab_Dest',@command=@cmd;
+IF @rc<>0 THROW 52822,'step',1;
+EXEC @rc=msdb.dbo.sp_add_jobschedule @job_id=@job,@name=N'{TASK}-minute',@freq_type=4,@freq_interval=1,@freq_subday_type=4,@freq_subday_interval=@freq;
+IF @rc<>0 THROW 52823,'schedule',1;
+EXEC @rc=msdb.dbo.sp_add_jobserver @job_id=@job;
+IF @rc<>0 THROW 52824,'server',1;
+COMMIT;"""
+        r.execsql(c,sql,step)
+        check(r.scalar(c,"SELECT command FROM msdb.dbo.sysjobsteps s JOIN msdb.dbo.sysjobs j ON s.job_id=j.job_id WHERE j.name=?",TASK).replace("\r","")==step,"command")
+    print("installed",flush=True)
+    stage()
+
 def stop_test():
     r=runtime()
     t=r.T
     with closing(r.connect()) as c:
         for _ in range(210):
-            row=c.execute(f"SELECT TOP 1 pos,session_id FROM {t}events WHERE kind='stop_ready' ORDER BY id DESC").fetchone()
+            row=c.execute(f"SELECT TOP 1 pos,session_id FROM {t}events WHERE kind='stop_ready' AND id>(SELECT MAX(id) FROM {t}events WHERE kind='start') ORDER BY id DESC").fetchone()
             if row:break
             time.sleep(1)
         if not row:
@@ -194,6 +226,17 @@ def diagnose():
         print("boot",r.scalar(c,"SELECT DATEADD(second,-CONVERT(int,ms_ticks/1000),SYSUTCDATETIME()) FROM sys.dm_os_sys_info"))
     evidence()
 
+def recover():
+    r=runtime()
+    diagnose()
+    with closing(r.connect()) as c:
+        r.lock(c)
+        p=r.position(c)
+        check(0<p<500000 and r.scalar(c,f"SELECT phase FROM {r.T}control")=="BLOCKED","not blocked")
+        check(r.scalar(c,"SELECT command FROM msdb.dbo.sysjobsteps s JOIN msdb.dbo.sysjobs j ON s.job_id=j.job_id WHERE j.name=?",TASK).replace("\r","")==sql_step(r),"job drift")
+        r.execsql(c,f"UPDATE {r.T}control SET phase='STOP_TEST' WHERE id=1 AND phase='BLOCKED'")
+    stop_test()
+
 def finish():
     r=runtime()
     with closing(r.connect()) as c:
@@ -214,4 +257,4 @@ def finish():
 
 if __name__=="__main__":
     check(os.environ.get("COMPUTERNAME","").lower()==HOST,"host")
-    {"stage":stage,"diagnose":diagnose,"capacity":capacity,"inspect":inspect,"setup":lambda:setup(False),"full":lambda:setup(True),"evidence":evidence,"finish":finish,"audit":audit}[sys.argv[1]]()
+    {"recover":recover,"stage":stage,"diagnose":diagnose,"capacity":capacity,"inspect":inspect,"setup":lambda:setup(False),"full":lambda:setup(True),"evidence":evidence,"finish":finish,"audit":audit}[sys.argv[1]]()
