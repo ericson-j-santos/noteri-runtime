@@ -320,16 +320,49 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
         with:
           ref: ${{ github.sha }}
+          persist-credentials: true
+          fetch-depth: 0
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          repository: ericson-j-santos/chatgpt-operational-rules
+          ref: 8b1314b304b4a2f4ae1ea5d21da1f8b0225ac294
+          path: _rules
           persist-credentials: false
-      - name: R7.0 isolated regression
+      - name: R71 governed session
         shell: powershell
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          if ($env:COMPUTERNAME -ne 'Noteri' -or (git rev-parse HEAD).Trim() -ne $env:GITHUB_SHA) { throw 'wrong_target' }
-          python -I -B scripts/siiac_r7.py regress
-          if ($LASTEXITCODE) { throw 'lab_failed' }
-      - name: Separate SQL readback
-        shell: powershell
-        run: |
-          python -I -B scripts/siiac_r7.py verify
-          if ($LASTEXITCODE) { throw 'readback_failed' }
-
+          $ErrorActionPreference='Stop'
+          if ($env:COMPUTERNAME -ne 'Noteri') {throw 'wrong_target'}
+          $rules=Join-Path $env:GITHUB_WORKSPACE '_rules'
+          $cid="siiac71-$env:GITHUB_RUN_ID"
+          $opts=@('--policy',(Join-Path $rules 'config/command-gateway.policy.json'),'--correlation-id',$cid)
+          try {
+            $raw=@(& python -B (Join-Path $rules 'scripts/session_launcher.py') @opts --repo $env:GITHUB_WORKSPACE --session-prefix siiac71 --expected-head $env:GITHUB_SHA --sync-ref origin/feat/siiac-r2-noteri-97 --require-runner-version-preflight)
+            $rc=$LASTEXITCODE
+          }finally{
+            git config --local --unset-all http.https://github.com/.extraheader
+            if($LASTEXITCODE -notin @(0,5)){throw 'cleanup'}
+          }
+          $env:GH_TOKEN=''
+          $s=$raw[-1]|ConvertFrom-Json
+          Write-Output "R71 session=$($s.result) code=$($s.code) reason=$($s.reason) state=$($s.state_validated) version=$($s.runner_version_preflight.ok)"
+          if($rc -or $s.result -ne 'SESSION_LAUNCH_OK' -or $s.head -ne $env:GITHUB_SHA -or $s.state_validated -ne $true -or $s.runner_version_preflight.ok -ne $true){throw 'session_blocked'}
+          $req=@('run','--cwd',$s.target_path,'--session-id',$s.session_id,'--risk','2','--timeout','898','--expected-head',$env:GITHUB_SHA,'--','python','-B',(Join-Path $s.target_path 'scripts/siiac_r71_boot.py'),'prepare')
+          $out=@(& python -B (Join-Path $rules 'scripts/command_gateway.py') @opts @req)
+          $rc=$LASTEXITCODE
+          $e=$out[-1]|ConvertFrom-Json
+          if($rc){Write-Output "R71 prior=$($e.stdout)";Write-Output ("R71 diagnostics=" + (($e.stderr -split [Environment]::NewLine | Select-Object -Last 4) -join ' '))}
+          Write-Output "R71 gateway=$($e.result) code=$($e.command_exit_code) reason=$($e.reason)"
+          if($rc -or $e.result -ne 'ok' -or $e.command_exit_code -ne 0 -or $e.state_changed -ne $false -or $e.correlation_id -ne $cid){throw 'gateway_blocked'}
+          Write-Output "R71 $($e.stdout)"
+          if($e.stdout -notmatch 'BOOT_READY_7197' -or $env:GITHUB_RUN_ATTEMPT -ne '1'){throw 'checkpoint absent'}
+          $once=Join-Path $rules 'scripts/owner_host_power_once.py'
+          $file=Join-Path $env:LOCALAPPDATA 'ReqSys\CommandGateway\siiac7197-boot-20270101.local.json'
+          if(Test-Path $file){throw 'existing approval'}
+          & python -B $once --config $file authorize --action-id siiac7197-boot-20270101 --host Noteri --minutes 3 --authorization-ref 'owner-chat-20270101-97-one-restart-nonforced' --confirm AUTHORIZE-ONE-TIME-REBOOT
+          if($LASTEXITCODE){throw 'authorization refused'}
+          & python -B $once --config $file execute --action-id siiac7197-boot-20270101 --correlation-id $cid --delay-seconds 60 --confirm EXECUTE-ONE-TIME-REBOOT
+          if($LASTEXITCODE){throw 'submission refused'}
+          Write-Output 'R71 one restart submitted'
