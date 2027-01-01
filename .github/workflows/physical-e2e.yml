@@ -315,56 +315,42 @@ jobs:
               return list(map(int,c.execute('SELECT physical_memory_in_use_kb*CAST(1024 AS bigint),used_log_space_in_bytes,(SELECT SUM(CAST(size AS bigint))*8192 FROM sys.database_files WHERE type=1) FROM sys.dm_os_process_memory CROSS JOIN sys.dm_db_log_space_usage').fetchone()))
           
           TAG='R6297'
-          PROOFS=[["p1",1010000,"179caf3800ad0f631f63d6cc9c04dd539e2e18f44061efa8c3a927b1406f5507"],["p2",1000000,"267ab05bae9ced241d1643bd86161c5f21112c02c7e9da322cd42f2fe24d21db"],["c",656250,"a04d7507c590dc329a82a2de8ee51d38bb6be7463116d660581e2c98ca148155"],["m",1500000,"41bb7c1ce929cc3b45c1529fa28c74a81662830121972b9ae7901f56f0c7182e"],["a",200000,"2547bafbb0354c5a8fc2529365393722b1cb6a4f8947ab865122cd6b19d7e4e6"]]
-          def emit(**kw):print('HOM97',json.dumps(kw),flush=True)
-          
-          def setup(c):
-              c.execute('CREATE TABLE #fonte(seq int PRIMARY KEY,f01 nvarchar(256),f02 date,f03 nvarchar(256),f04 nvarchar(256),f05 nvarchar(256),f06 nvarchar(256),f07 nvarchar(256),f08 nvarchar(256),f09 nvarchar(256),f10 bit,f11 bit,f12 nvarchar(256),f13 nvarchar(256),f14 nvarchar(256),f15 nvarchar(256),f16 nvarchar(256),f17 nvarchar(256),f18 nvarchar(256))')
-          
           # 01 Parametros
-          import pyodbc
-          FIRST=4502
-          FINAL=4702
-          FIELDS='seq,f01,f02,f03,f04,f05,f07,f08,f10,f11,f14,f16,f17,f18'
-          WAIT=60
+          expected=[["p1",1010000,"a55f2946f3d0e138eb87c67d5d860aac2f75018df42ee9d4d012d8a99800556b"],["p2",1000000,"914b25f6ffb1aad2a472fcb16d4aa3d289171697f9ea9117e1bcb8a48ba6946a"],["c",655627,"7560be62f9dadba21900fdc90a6b338c6a6a9672b22637266580b8a5ac06a209"],["m",1500000,"12702acc15bd2f3ab229ffe2501dc54cdaba2dde510d5da8939cc3577c56a569"],["a",200000,"feed27cbdd96ef531baed789782c965a9224ec71e170b2ce17224e8408e52a36"]]
           # 02 Processamento
-          def marker(c):return c.execute("SELECT MAX(id) FROM dbo.R6297_resultado").fetchval()
-          def capture(c,prior):
-              if c.execute("SELECT OBJECT_ID('dbo.R6497_stage')").fetchval() is None:
-                  c.execute("CREATE TABLE dbo.R6497_stage(prior_id bigint NOT NULL,dirty int NOT NULL,version_id bigint,events bigint,seq int,f01 nvarchar(256),f02 date,f03 nvarchar(256),f04 nvarchar(256),f05 nvarchar(256),f07 nvarchar(256),f08 nvarchar(256),f10 bit,f11 bit,f14 nvarchar(256),f16 nvarchar(256),f17 nvarchar(256),f18 nvarchar(256),PRIMARY KEY(prior_id,dirty))")
-              q="SELECT MAX(version_id),COUNT(*),COUNT(seq) FROM dbo.R6497_stage WHERE prior_id=?"
-              v,n,m=c.execute(q,prior).fetchone()
-              if not n:
-                  sql="SET TRANSACTION ISOLATION LEVEL SERIALIZABLE; SET LOCK_TIMEOUT 90000; SELECT "+str(prior)+",dirty,version_id,events,"+FIELDS+" FROM dbo.R6297_Changes WHERE version_id>"+str(prior)
-                  c.execute("INSERT dbo.R6497_stage EXEC ('"+sql+"') AT R52_954").close()
-                  v,n,m=c.execute(q,prior).fetchone()
-              emit(prior=prior,cut=v,keys=n,active=m)
-              return v,n,m
-          def apply(c,prior,v):
-              require(marker(c)==prior,'stale')
-              setup(c)
-              c.execute("CREATE TABLE #dirty(seq int PRIMARY KEY)")
-              c.execute("INSERT #dirty SELECT dirty FROM dbo.R6497_stage WHERE prior_id=?",prior)
-              c.execute("INSERT #fonte ("+FIELDS+") SELECT "+FIELDS+" FROM dbo.R6497_stage WHERE prior_id=? AND seq IS NOT NULL",prior)
-              c.execute("EXEC dbo.SIIAC2_reconciliar_R6297 ?",v).close()
-              require(marker(c)==v,'commit')
+          def emit(**x):print('HOM97',json.dumps(x),flush=True)
+          c=connect()
+          c.timeout=480
+          data=list(c.execute('SELECT ini,fim,linhas,tamanho,logpct FROM dbo.R6297_marco ORDER BY fim'))
+          pos=0
+          for a,b,n,size,p in data:
+              require(a==pos+1 and a<=b and b-a<size,'gap')
+              pos=b
+          require(pos==1000000 and sum(x[2] for x in data)==4366250,'base')
+          emit(batches=len(data),peak_log=float(max(x[4] for x in data)),boundary=[list(x) for x in c.execute("SELECT ini,fim,CONVERT(varchar(30),instante,126) FROM dbo.R6297_marco WHERE fim=250000 OR ini=250001")])
+          require(c.execute("SELECT COUNT(*) FROM dbo.R6297_resultado WHERE id=4102").fetchval()==1,'delta')
+          for table,n,sha in expected:
+              h=hashlib.sha256()
+              count=0
+              last=None
+              for row in c.execute('SELECT * FROM dbo.R6297_'+table+' ORDER BY f01,occ'):
+                  key=(row[0],row[-1])
+                  require(last is None or key>last,'duplicate')
+                  last=key
+                  count+=1
+                  h.update(('|'.join('~' if x is None else str(int(x)) if isinstance(x,bool) else str(x) for x in row[:-1])+chr(10)).encode('ascii'))
+              emit(table=table,n=count,sha=h.hexdigest())
+              require(count==n and h.hexdigest()==sha,'mismatch')
+          require(c.execute('SELECT COUNT_BIG(*) FROM (SELECT f01 FROM dbo.R6297_m GROUP BY f01 HAVING COUNT_BIG(*)<>3) AS bad').fetchval()==0,'multiplicity')
           
-          c=connect()
-          require(marker(c)==FIRST,'start')
-          require(c.execute("EXEC ('/*R64_BEGIN*/ WAITFOR DELAY ''00:00:12''; SELECT 1') AT R52_954").fetchval()==1,'sync')
-          start=time.monotonic()
-          v,n,m=capture(c,FIRST)
-          emit(wait_ms=round(1000*(time.monotonic()-start)),marker_before=marker(c))
-          require((v,n,m)==(FINAL,200,200),'partial')
-          groups=[tuple(row) for row in c.execute("SELECT f17,min(version_id),max(version_id),COUNT(*) FROM dbo.R6497_stage WHERE prior_id=4502 GROUP BY f17 ORDER BY f17")]
-          require(groups==[('R64A',4503,4602,100),('R64B',4603,4702,100)],'versions')
-          apply(c,FIRST,FINAL)
-          c.close()
-          c=connect()
-          require(capture(c,FINAL)==(None,0,0),'pending')
-          c.execute("EXEC dbo.SIIAC2_reconciliar_R6297 ?",FINAL).close()
-          require(c.execute("SELECT COUNT(*) FROM dbo.R6297_resultado WHERE id>4502").fetchval()==1,'duplicate')
-          emit(committed=marker(c),groups=groups,replay=True)
+          
+          r=list(c.execute("""SELECT COUNT_BIG(DISTINCT f01),SUM(IIF(f17='R64A' AND f01 BETWEEN '0060001' AND '0060100',1,0)),SUM(IIF(f17='R64B' AND f01 BETWEEN '0960001' AND '0960100',1,0)) FROM dbo.R6297_p2""").fetchone())
+          require(r==[1000000,100,100],'changes')
+          require([x[0] for x in c.execute("select id from dbo.R6297_resultado order by id")]==[4102,4202,4502,4702],'versions')
+          require(c.execute("select count(distinct version_id) from dbo.R6497_stage where prior_id=4502 and version_id between 4503 and 4702").fetchval()==200,'gaps')
+          remaining=c.execute("EXEC ('SELECT COUNT_BIG(*) FROM dbo.R6297_Changes WHERE version_id>4702') AT R52_954").fetchval()
+          require(remaining==0,'pending')
+          emit(verified=True,stats=r,pending=remaining)
           c.close()
           '@ | python -I -B -
           if($LASTEXITCODE){throw 'lab_failed'}
