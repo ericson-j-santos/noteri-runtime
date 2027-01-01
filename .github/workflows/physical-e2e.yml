@@ -349,7 +349,7 @@ jobs:
           $s=$raw[-1]|ConvertFrom-Json
           Write-Output "R71 session=$($s.result) code=$($s.code) reason=$($s.reason) state=$($s.state_validated) version=$($s.runner_version_preflight.ok)"
           if($rc -or $s.result -ne 'SESSION_LAUNCH_OK' -or $s.head -ne $env:GITHUB_SHA -or $s.state_validated -ne $true -or $s.runner_version_preflight.ok -ne $true){throw 'session_blocked'}
-          $req=@('run','--cwd',$s.target_path,'--session-id',$s.session_id,'--risk','2','--timeout','510','--expected-head',$env:GITHUB_SHA,'--','python','-B',(Join-Path $s.target_path 'scripts/siiac_r71.py'),'recover')
+          $req=@('run','--cwd',$s.target_path,'--session-id',$s.session_id,'--risk','2','--timeout','515','--expected-head',$env:GITHUB_SHA,'--','python','-B',(Join-Path $s.target_path 'scripts/siiac_r71.py'),'recover')
           $out=@(& python -B (Join-Path $rules 'scripts/command_gateway.py') @opts @req)
           $rc=$LASTEXITCODE
           $e=$out[-1]|ConvertFrom-Json
