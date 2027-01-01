@@ -349,7 +349,7 @@ jobs:
           $s=$raw[-1]|ConvertFrom-Json
           Write-Output "R71 session=$($s.result) code=$($s.code) reason=$($s.reason) state=$($s.state_validated) version=$($s.runner_version_preflight.ok)"
           if($rc -or $s.result -ne 'SESSION_LAUNCH_OK' -or $s.head -ne $env:GITHUB_SHA -or $s.state_validated -ne $true -or $s.runner_version_preflight.ok -ne $true){throw 'session_blocked'}
-          $req=@('run','--cwd',$s.target_path,'--session-id',$s.session_id,'--risk','2','--timeout','898','--expected-head',$env:GITHUB_SHA,'--','python','-B',(Join-Path $s.target_path 'scripts/siiac_r71_boot.py'),'ready')
+          $req=@('run','--cwd',$s.target_path,'--session-id',$s.session_id,'--risk','2','--timeout','898','--expected-head',$env:GITHUB_SHA,'--','python','-B',(Join-Path $s.target_path 'scripts/siiac_r71_boot.py'),'verify')
           $out=@(& python -B (Join-Path $rules 'scripts/command_gateway.py') @opts @req)
           $rc=$LASTEXITCODE
           $e=$out[-1]|ConvertFrom-Json
@@ -357,12 +357,11 @@ jobs:
           Write-Output "R71 gateway=$($e.result) code=$($e.command_exit_code) reason=$($e.reason)"
           if($rc -or $e.result -ne 'ok' -or $e.command_exit_code -ne 0 -or $e.state_changed -ne $false -or $e.correlation_id -ne $cid){throw 'gateway_blocked'}
           Write-Output "R71 $($e.stdout)"
-          if($e.stdout -notmatch 'BOOT_READY_7197' -or $env:GITHUB_RUN_ATTEMPT -ne '1'){throw 'checkpoint absent'}
+          if($e.stdout -notmatch 'BOOT_PROOF' -or $e.stdout -notmatch 'verified_idle'){throw 'proof absent'}
           $once=Join-Path $rules 'scripts/owner_host_power_once.py'
           $file=Join-Path $env:LOCALAPPDATA 'ReqSys\CommandGateway\siiac7197-boot-20270101.local.json'
-          if(Test-Path $file){throw 'existing approval'}
-          & python -B $once --config $file authorize --action-id siiac7197-boot-20270101 --host Noteri --minutes 3 --authorization-ref 'owner-chat-20270101-97-one-restart-nonforced' --confirm AUTHORIZE-ONE-TIME-REBOOT
-          if($LASTEXITCODE){throw 'authorization refused'}
-          & python -B $once --config $file execute --action-id siiac7197-boot-20270101 --correlation-id $cid --delay-seconds 60 --confirm EXECUTE-ONE-TIME-REBOOT
-          if($LASTEXITCODE){throw 'submission refused'}
-          Write-Output 'R71 one restart submitted'
+          $auth=Get-Content -Raw $file|ConvertFrom-Json
+          if(!$auth.consumed_at -or $auth.correlation_id -ne 'siiac71-53214516467'){throw 'receipt'}
+          & python -B $once --config $file revoke --confirm REVOKE-ONE-TIME-REBOOT
+          if($LASTEXITCODE -or (Test-Path $file)){throw 'revocation'}
+          Write-Output 'R71 revoked'
