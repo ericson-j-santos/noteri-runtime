@@ -23,6 +23,8 @@ def capacity():
     print(json.dumps(dict(sql=x,services=y,shutdown=b'seshutdownprivilege' in query('whoami','/priv'),runner=b'actions.runner' in query('sc.exe','query','type=','service','state=','all','bufsize=','1000000'),task=TASK.lower().encode() in query('schtasks','/query','/fo','csv'),session=bool(os.getenv('SESSIONNAME')),interactive=bool(ctypes.windll.user32.GetShellWindow()))))
 MINUTES=1
 
+MINUTES=1
+
 import time, subprocess, hashlib
 from tempfile import TemporaryDirectory
 
@@ -174,6 +176,16 @@ def audit():
         print("independent=1000000 delta=0")
         r.verify(db)
 
+def diagnose():
+    r=runtime()
+    with closing(r.connect()) as c:
+        r.validate(c)
+        for row in c.execute("SELECT TOP 5 h.run_status,h.sql_message_id,LEFT(h.message,500) FROM msdb.dbo.sysjobhistory h JOIN msdb.dbo.sysjobs j ON j.job_id=h.job_id WHERE j.name=? AND h.step_id=1 ORDER BY instance_id DESC",TASK):
+            print("history",row[0],row[1],row[2].split(". ",1)[-1][:350])
+        print("phase",list(c.execute(f"SELECT phase,deadline FROM {r.T}control").fetchone()))
+        print("boot",r.scalar(c,"SELECT DATEADD(second,-CONVERT(int,ms_ticks/1000),SYSUTCDATETIME()) FROM sys.dm_os_sys_info"))
+    evidence()
+
 def finish():
     r=runtime()
     with closing(r.connect()) as c:
@@ -194,4 +206,4 @@ def finish():
 
 if __name__=="__main__":
     check(os.environ.get("COMPUTERNAME","").lower()==HOST,"host")
-    {"capacity":capacity,"inspect":inspect,"setup":lambda:setup(False),"full":lambda:setup(True),"evidence":evidence,"finish":finish,"audit":audit}[sys.argv[1]]()
+    {"diagnose":diagnose,"capacity":capacity,"inspect":inspect,"setup":lambda:setup(False),"full":lambda:setup(True),"evidence":evidence,"finish":finish,"audit":audit}[sys.argv[1]]()
