@@ -248,6 +248,11 @@ def recover():
 
 def finish():
     r=runtime()
+    diagnose()
+    with closing(r.connect()) as c:
+        if r.scalar(c,f"SELECT phase FROM {r.T}control")=="RUN":
+            print("log",list(c.execute("SELECT used_log_space_in_percent,log_reuse_wait_desc,recovery_model_desc FROM sys.dm_db_log_space_usage CROSS JOIN sys.databases WHERE sys.databases.database_id=DB_ID()").fetchone()))
+            time.sleep(65)
     with closing(r.connect()) as c:
         phase=r.scalar(c,f"SELECT phase FROM {r.T}control WHERE id=1")
         check(phase=="LOADED","pending "+phase)
