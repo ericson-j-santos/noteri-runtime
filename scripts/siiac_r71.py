@@ -20,7 +20,7 @@ def capacity():
         y=[list(z) for z in db.execute("SELECT LEFT(servicename,17),startup_type_desc,status_desc FROM sys.dm_server_services")]
     def query(*args):
         return subprocess.run(args,capture_output=True).stdout.lower()
-    print(json.dumps(dict(sql=x,services=y,shutdown=b'seshutdownprivilege' in query('whoami','/priv'),runner=b'actions.runner' in query('sc.exe','query','type=','service','state=','all','bufsize=','1000000'),task=TASK.lower().encode() in query('schtasks','/query','/fo','csv'),session=bool(os.getenv('SESSIONNAME')),interactive=bool(query('quser')))))
+    print(json.dumps(dict(sql=x,services=y,shutdown=b'seshutdownprivilege' in query('whoami','/priv'),runner=b'actions.runner' in query('sc.exe','query','type=','service','state=','all','bufsize=','1000000'),task=TASK.lower().encode() in query('schtasks','/query','/fo','csv'),session=bool(os.getenv('SESSIONNAME')),interactive=bool(ctypes.windll.user32.GetShellWindow()))))
 if __name__=="__main__":
     if os.environ.get("COMPUTERNAME","").lower()!=HOST:raise SystemExit(78)
     {"capacity":capacity,"inspect":inspect}[sys.argv[1]]()
