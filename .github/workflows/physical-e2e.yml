@@ -318,8 +318,139 @@ jobs:
           PROOFS=[["p1",1010000,"179caf3800ad0f631f63d6cc9c04dd539e2e18f44061efa8c3a927b1406f5507"],["p2",1000000,"267ab05bae9ced241d1643bd86161c5f21112c02c7e9da322cd42f2fe24d21db"],["c",656250,"a04d7507c590dc329a82a2de8ee51d38bb6be7463116d660581e2c98ca148155"],["m",1500000,"41bb7c1ce929cc3b45c1529fa28c74a81662830121972b9ae7901f56f0c7182e"],["a",200000,"2547bafbb0354c5a8fc2529365393722b1cb6a4f8947ab865122cd6b19d7e4e6"]]
           def emit(**kw):print('HOM97',json.dumps(kw),flush=True)
           
+          def setup(c):
+              c.execute('CREATE TABLE #fonte(seq int PRIMARY KEY,f01 nvarchar(256),f02 date,f03 nvarchar(256),f04 nvarchar(256),f05 nvarchar(256),f06 nvarchar(256),f07 nvarchar(256),f08 nvarchar(256),f09 nvarchar(256),f10 bit,f11 bit,f12 nvarchar(256),f13 nvarchar(256),f14 nvarchar(256),f15 nvarchar(256),f16 nvarchar(256),f17 nvarchar(256),f18 nvarchar(256))')
+          
+          # 01 Parametros
+          import pyodbc
+          FIRST=4102
+          CUT=4202
+          FINAL=4502
+          FIELDS='seq,f01,f02,f03,f04,f05,f07,f08,f10,f11,f14,f16,f17,f18'
+          WAIT=60
+          # 02 Processamento
+          def marker(c):return c.execute("SELECT MAX(id) FROM dbo.R6297_resultado").fetchval()
+          def live(c,interrupt=False):
+              signal="/*R63_SYNC*/ WAITFOR DELAY ''00:01:00''; " if interrupt else ""
+              return c.execute("EXEC ('"+signal+"SELECT MAX(version_id) FROM dbo.R6297_Changes') AT R52_954").fetchval()
+          def capture(c,prior):
+              if c.execute("SELECT OBJECT_ID('dbo.R6397_stage')").fetchval() is None:
+                  c.execute("CREATE TABLE dbo.R6397_stage(prior_id bigint NOT NULL,dirty int NOT NULL,version_id bigint,events bigint,seq int,f01 nvarchar(256),f02 date,f03 nvarchar(256),f04 nvarchar(256),f05 nvarchar(256),f07 nvarchar(256),f08 nvarchar(256),f10 bit,f11 bit,f14 nvarchar(256),f16 nvarchar(256),f17 nvarchar(256),f18 nvarchar(256),PRIMARY KEY(prior_id,dirty))")
+              q="SELECT MAX(version_id),COUNT(*),COUNT(seq) FROM dbo.R6397_stage WHERE prior_id=?"
+              v,n,m=c.execute(q,prior).fetchone()
+              if not n:
+                  sql="SET TRANSACTION ISOLATION LEVEL SERIALIZABLE; SELECT "+str(prior)+",dirty,version_id,events,"+FIELDS+" FROM dbo.R6297_Changes WHERE version_id>"+str(prior)
+                  c.execute("INSERT dbo.R6397_stage EXEC ('"+sql+"') AT R52_954").close()
+                  v,n,m=c.execute(q,prior).fetchone()
+              emit(prior=prior,cut=v,keys=n,active=m)
+              return v,n,m
+          def apply(c,prior,v):
+              require(marker(c)==prior,'stale')
+              setup(c)
+              c.execute("CREATE TABLE #dirty(seq int PRIMARY KEY)")
+              c.execute("INSERT #dirty SELECT dirty FROM dbo.R6397_stage WHERE prior_id=?",prior)
+              c.execute("INSERT #fonte ("+FIELDS+") SELECT "+FIELDS+" FROM dbo.R6397_stage WHERE prior_id=? AND seq IS NOT NULL",prior)
+              c.execute("EXEC dbo.SIIAC2_reconciliar_R6297 ?",v).close()
+              require(marker(c)==v,'commit')
+          def counts(c):
+              return list(c.execute("SELECT SUM(IIF(f17='R63CUT',1,0)),SUM(IIF(f17='R63NEW',1,0)),SUM(IIF(f17='R63INS',1,0)),SUM(IIF(f01 BETWEEN '0051001' AND '0051100',1,0)) FROM dbo.R6297_p2").fetchone())
+          
           c=connect()
-          require(c.execute("select count(*) from sys.servers where name='R52_954' and is_rpc_out_enabled=1 and provider_string like '%Encrypt=Strict;ServerCertificate=%'").fetchval()==1,'link')
-          emit(pos=c.execute('select max(id) from dbo.R6297_resultado').fetchval(),remote=c.execute("EXEC ('SELECT MAX(version_id) FROM dbo.R6297_Changes') AT R52_954").fetchval(),stage=c.execute("select count(*) from sys.objects where name like 'R6397%'").fetchval(),rows=c.execute('select count(*) from dbo.R6297_p2').fetchval())
+          require(marker(c)==FIRST,'initial')
+          require(capture(c,FIRST)==(CUT,100,100),'capture1')
+          try:
+              live(c,True)
+              raise RuntimeError('missed disconnect')
+          except pyodbc.Error as err:
+              emit(disconnected=re.findall(r'\((\d+)\)',str(err)),state=err.args[0])
+              c.close()
+          for a in range(10):
+              time.sleep(2)
+              c=connect()
+              require(marker(c)==FIRST,'advanced')
+              try:
+                  remote=live(c)
+                  break
+              except pyodbc.Error:c.close()
+          else:raise RuntimeError('timeout')
+          require(remote==FINAL and counts(c)==[0,0,0,100],'drift')
+          emit(after_failure=marker(c),remote=remote)
+          apply(c,FIRST,CUT)
+          require(counts(c)==[100,0,0,100],'leak')
+          emit(committed=marker(c),state=counts(c))
+          c.close()
+          '@ | python -I -B -
+          if($LASTEXITCODE){throw 'lab_failed'}
+      - name: New process next cutoff and replay
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          @'
+          import time,sys,json,hashlib,os,re,subprocess,threading
+          from collections import Counter
+          def require(ok,code):
+              if not ok: raise RuntimeError(code)
+          def connect():
+              require(os.getenv('COMPUTERNAME','').lower()=='noteri' and os.getenv('GITHUB_REPOSITORY')=='ericson-j-santos/noteri-runtime','host')
+              import pyodbc
+              pyodbc.pooling=False
+              db=pyodbc.connect('DRIVER={ODBC Driver 18 for SQL Server};SERVER=lpc:.;DATABASE=SIIAC_Lab_Dest;Trusted_Connection=yes;Encrypt=yes;TrustServerCertificate=yes;APP=SIIAC_R6297',autocommit=True,timeout=15)
+              db.timeout=150
+              return db
+          
+          def sample(c):
+              return list(map(int,c.execute('SELECT physical_memory_in_use_kb*CAST(1024 AS bigint),used_log_space_in_bytes,(SELECT SUM(CAST(size AS bigint))*8192 FROM sys.database_files WHERE type=1) FROM sys.dm_os_process_memory CROSS JOIN sys.dm_db_log_space_usage').fetchone()))
+          
+          TAG='R6297'
+          PROOFS=[["p1",1010000,"179caf3800ad0f631f63d6cc9c04dd539e2e18f44061efa8c3a927b1406f5507"],["p2",1000000,"267ab05bae9ced241d1643bd86161c5f21112c02c7e9da322cd42f2fe24d21db"],["c",656250,"a04d7507c590dc329a82a2de8ee51d38bb6be7463116d660581e2c98ca148155"],["m",1500000,"41bb7c1ce929cc3b45c1529fa28c74a81662830121972b9ae7901f56f0c7182e"],["a",200000,"2547bafbb0354c5a8fc2529365393722b1cb6a4f8947ab865122cd6b19d7e4e6"]]
+          def emit(**kw):print('HOM97',json.dumps(kw),flush=True)
+          
+          def setup(c):
+              c.execute('CREATE TABLE #fonte(seq int PRIMARY KEY,f01 nvarchar(256),f02 date,f03 nvarchar(256),f04 nvarchar(256),f05 nvarchar(256),f06 nvarchar(256),f07 nvarchar(256),f08 nvarchar(256),f09 nvarchar(256),f10 bit,f11 bit,f12 nvarchar(256),f13 nvarchar(256),f14 nvarchar(256),f15 nvarchar(256),f16 nvarchar(256),f17 nvarchar(256),f18 nvarchar(256))')
+          
+          # 01 Parametros
+          import pyodbc
+          FIRST=4102
+          CUT=4202
+          FINAL=4502
+          FIELDS='seq,f01,f02,f03,f04,f05,f07,f08,f10,f11,f14,f16,f17,f18'
+          WAIT=60
+          # 02 Processamento
+          def marker(c):return c.execute("SELECT MAX(id) FROM dbo.R6297_resultado").fetchval()
+          def live(c,interrupt=False):
+              signal="/*R63_SYNC*/ WAITFOR DELAY ''00:01:00''; " if interrupt else ""
+              return c.execute("EXEC ('"+signal+"SELECT MAX(version_id) FROM dbo.R6297_Changes') AT R52_954").fetchval()
+          def capture(c,prior):
+              if c.execute("SELECT OBJECT_ID('dbo.R6397_stage')").fetchval() is None:
+                  c.execute("CREATE TABLE dbo.R6397_stage(prior_id bigint NOT NULL,dirty int NOT NULL,version_id bigint,events bigint,seq int,f01 nvarchar(256),f02 date,f03 nvarchar(256),f04 nvarchar(256),f05 nvarchar(256),f07 nvarchar(256),f08 nvarchar(256),f10 bit,f11 bit,f14 nvarchar(256),f16 nvarchar(256),f17 nvarchar(256),f18 nvarchar(256),PRIMARY KEY(prior_id,dirty))")
+              q="SELECT MAX(version_id),COUNT(*),COUNT(seq) FROM dbo.R6397_stage WHERE prior_id=?"
+              v,n,m=c.execute(q,prior).fetchone()
+              if not n:
+                  sql="SET TRANSACTION ISOLATION LEVEL SERIALIZABLE; SELECT "+str(prior)+",dirty,version_id,events,"+FIELDS+" FROM dbo.R6297_Changes WHERE version_id>"+str(prior)
+                  c.execute("INSERT dbo.R6397_stage EXEC ('"+sql+"') AT R52_954").close()
+                  v,n,m=c.execute(q,prior).fetchone()
+              emit(prior=prior,cut=v,keys=n,active=m)
+              return v,n,m
+          def apply(c,prior,v):
+              require(marker(c)==prior,'stale')
+              setup(c)
+              c.execute("CREATE TABLE #dirty(seq int PRIMARY KEY)")
+              c.execute("INSERT #dirty SELECT dirty FROM dbo.R6397_stage WHERE prior_id=?",prior)
+              c.execute("INSERT #fonte ("+FIELDS+") SELECT "+FIELDS+" FROM dbo.R6397_stage WHERE prior_id=? AND seq IS NOT NULL",prior)
+              c.execute("EXEC dbo.SIIAC2_reconciliar_R6297 ?",v).close()
+              require(marker(c)==v,'commit')
+          def counts(c):
+              return list(c.execute("SELECT SUM(IIF(f17='R63CUT',1,0)),SUM(IIF(f17='R63NEW',1,0)),SUM(IIF(f17='R63INS',1,0)),SUM(IIF(f01 BETWEEN '0051001' AND '0051100',1,0)) FROM dbo.R6297_p2").fetchone())
+          
+          c=connect()
+          require(marker(c)==CUT and counts(c)==[100,0,0,100],'resume')
+          require(capture(c,CUT)==(FINAL,300,200),'capture2')
+          apply(c,CUT,FINAL)
+          require(counts(c)==[50,100,100,0],'late')
+          require(capture(c,FINAL)==(None,0,0),'remaining')
+          c.execute("EXEC dbo.SIIAC2_reconciliar_R6297 ?",FINAL).close()
+          require(c.execute("SELECT COUNT(*) FROM dbo.R6297_resultado").fetchval()==3,'duplicate')
+          emit(committed=marker(c),state=counts(c),replay=True)
+          c.close()
           '@ | python -I -B -
           if($LASTEXITCODE){throw 'lab_failed'}
