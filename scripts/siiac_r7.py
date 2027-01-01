@@ -25,7 +25,9 @@ DEFAULT = dict(
     stable_batches=2,
     max_changes=25000,
     timeout=150,
-    retry_seconds=1200,
+    retry_seconds=2400,
+    restart_limit=3,
+    restart_delay=3,
     backoff_max=15,
     deadlock_attempts=3,
     fault_at=100000,
@@ -43,8 +45,9 @@ def log(**kw):
     print("R70",json.dumps(kw,default=str),flush=True)
 
 parser=argparse.ArgumentParser(description=__doc__)
-parser.add_argument("mode",choices=["install","run","status","verify","regress","worker"])
+parser.add_argument("mode",choices=["install","run","status","verify","regress","worker","supervisor"])
 parser.add_argument("--config")
+parser.add_argument("--deadline",type=float,help=argparse.SUPPRESS)
 args=parser.parse_args()
 cfg=DEFAULT.copy()
 if args.config:
@@ -68,7 +71,15 @@ cols=",".join("s."+x for x in FIELDS)
 assign=",".join(x+"=s."+x for x in FIELDS)
 L=cfg["link"]
 N=cfg["total"]
-stamp=hashlib.sha256(json.dumps({k:v for k,v in cfg.items() if k not in ('expected','expected_version')},sort_keys=True).encode()).hexdigest()
+check(cfg["restart_limit"]<=10 and cfg["restart_delay"]<=60,"restart limits")
+def signature(seconds):
+    data={k:v for k,v in cfg.items() if k not in ("expected","expected_version","restart_limit","restart_delay")}
+    data["retry_seconds"]=seconds
+    return hashlib.sha256(json.dumps(data,sort_keys=True).encode()).hexdigest()
+stamp=signature(cfg["retry_seconds"])
+accepted={stamp}
+if cfg["retry_seconds"]==2400:
+    accepted.add(signature(1200))
 def connect():
     import pyodbc
     check(os.getenv("COMPUTERNAME","").casefold()==cfg["host"].casefold(),"wrong host")
@@ -151,7 +162,7 @@ for name,(projection,predicate) in views.items():
  WHERE v.active=1 AND v.f02>='{cfg['start']}' AND v.f02<'{cfg['end']}' AND ({predicate})"""
 
 def validate(c):
-    check(scalar(c,f"SELECT signature FROM {T}settings")==stamp,"profile drift")
+    check(scalar(c,f"SELECT signature FROM {T}settings") in accepted,"profile drift")
     for k,v in modules.items():
         check((scalar(c,"SELECT OBJECT_DEFINITION(OBJECT_ID(?))",k) or "").replace(chr(13),"").strip()==v.strip(),"module drift "+k)
 
@@ -205,7 +216,7 @@ def status(c):
 
 def run():
     import pyodbc
-    start=time.monotonic()
+    deadline=args.deadline if args.mode=="supervisor" else time.monotonic()+cfg["retry_seconds"]
     attempts=0
     while True:
         try:
@@ -230,9 +241,9 @@ def run():
             codes=set(map(int,re.findall(r"\((\d+)\)",str(err))))&TRANSIENT
             if not codes and str(err.args[0])[:2]!="08" and err.args[0] not in ("HYT00","HYT01"):raise
             attempts+=1
-            if time.monotonic()-start>=cfg["retry_seconds"] or (1205 in codes and attempts>cfg["deadlock_attempts"]):raise
+            if time.monotonic()>=deadline or (1205 in codes and attempts>cfg["deadlock_attempts"]):raise
             log(retry=attempts,codes=sorted(codes))
-            time.sleep(min(cfg["backoff_max"],2**min(attempts,8)))
+            pause(min(cfg["backoff_max"],2**min(attempts,8)),deadline)
 
 def verify(c):
     check(position(c)==N and version(c)==cfg["expected_version"],"incomplete")
@@ -258,9 +269,55 @@ def verify(c):
         check((count,h.hexdigest())==(n,digest),"divergence "+name)
     log(verified=True)
 
+def pause(delay,deadline):
+    check(time.monotonic()+delay<deadline,"recovery deadline")
+    time.sleep(delay)
+    check(time.monotonic()<deadline,"recovery deadline")
+
+def monitor(drill=False):
+    # A sessão guardiã impede dois monitores do mesmo perfil.
+    with closing(connect()) as observer:
+        check(scalar(observer,"SET NOCOUNT ON; DECLARE @r int; EXEC @r=sys.sp_getapplock @Resource=?,@LockMode='Exclusive',@LockOwner='Session',@LockTimeout=0; SELECT @r",T+"monitor")>=0,"monitor busy")
+        deadline=time.monotonic()+cfg["retry_seconds"]
+        cmd=[sys.executable,"-I","-B",str(Path(__file__).resolve()),"supervisor","--deadline",str(deadline)]
+        if args.config:cmd.extend(["--config",args.config])
+        log(monitor=os.getpid(),retry_seconds=cfg["retry_seconds"])
+        previous=None
+        for generation in range(cfg["restart_limit"]+1):
+            check(time.monotonic()<deadline,"restart expired")
+            child=subprocess.Popen(cmd)
+            log(supervisor=child.pid,generation=generation)
+            try:
+                if drill and generation==0:
+                    while position(observer)<N//2:
+                        check(child.poll() is None and time.monotonic()<deadline,"drill stalled")
+                        time.sleep(.25)
+                    check(scalar(observer,f"SELECT TOP 1 pid FROM {T}batch ORDER BY hi DESC")==child.pid,"wrong process")
+                    child.kill()
+                rc=child.wait()
+            finally:
+                if child.poll() is None:
+                    child.terminate()
+                    child.wait()
+            if rc==0:
+                check(position(observer)==N,"incomplete supervisor")
+                if drill:
+                    check(previous is not None and scalar(observer,f"SELECT pid FROM {T}batch WHERE lo=?",previous+1)==child.pid,"replacement missing")
+                    log(successor=child.pid,first=previous+1)
+                return
+            check(rc not in (78,2,130,3221225786) and generation<cfg["restart_limit"],"supervisor stopped "+str(rc))
+            pause(cfg["restart_delay"],deadline)
+            previous=position(observer)
+            log(restarting=rc,checkpoint=previous)
+            if drill:check(previous<N,"missed drill")
+
 def main():
     import pyodbc
     mode=args.mode
+    if mode=="supervisor":
+        check(args.deadline is not None and 0<args.deadline-time.monotonic()<=cfg["retry_seconds"],"invalid deadline")
+        return run()
+    if mode=="run":return monitor()
     with closing(connect()) as c:
         lock(c)
         guard(c)
@@ -284,15 +341,21 @@ def main():
         with closing(connect()) as c:
             check(position(c)==cfg["fault_at"],"checkpoint")
             log(abrupt_exit=73,checkpoint=position(c))
-    run()
+    if mode=="worker":return run()
+    monitor(fresh)
     if mode=="regress":
         def state():
             with closing(connect()) as c:
                 return position(c),version(c),scalar(c,f"SELECT COUNT(*) FROM {T}batch"),scalar(c,f"SELECT COUNT(*) FROM {T}contracts")
         before=state()
-        run()
+        monitor()
         check(state()==before,"replay")
         log(replay=before,fresh=fresh)
 
 if __name__=="__main__":
-    main()
+    try:main()
+    except Exception:
+        if args.mode!="supervisor":raise
+        import traceback
+        traceback.print_exc()
+        sys.exit(78)
