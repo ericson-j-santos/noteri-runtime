@@ -46,7 +46,13 @@ def runtime():
     r.remote_sql=r.SQL
     r.SQL=r.SQL.replace("INSERT #r EXEC (@q) AT [R52_954];",f"INSERT #r SELECT seq,{r.F} FROM {r.T}snapshot WHERE seq BETWEEN @last+1 AND @hi;")
     check(r.SQL!=r.remote_sql,"source drift")
-    r.modules[r.P]=r.SQL.replace("CREATE PROCEDURE","ALTER PROCEDURE",1)
+    r.modules[r.P]=r.SQL
+    with closing(r.connect()) as c:
+        actual=(r.scalar(c,"SELECT OBJECT_DEFINITION(OBJECT_ID(?))",r.P) or "").replace(chr(13),"").strip()
+        if actual==r.SQL.replace("CREATE PROCEDURE","ALTER PROCEDURE",1).strip():
+            r.modules[r.P]=actual
+        elif actual!=r.SQL.strip():
+            print("sql_match",actual==r.remote_sql.strip(),len(actual),len(r.SQL),next((i for i,(a,b) in enumerate(zip(actual,r.SQL)) if a!=b),-1),flush=True)
     return r
 
 def evidence():
@@ -228,6 +234,8 @@ def diagnose():
 
 def recover():
     r=runtime()
+    with closing(r.connect()) as c:
+        print("progress",r.position(c),r.scalar(c,f"SELECT phase FROM {r.T}control"),flush=True)
     diagnose()
     with closing(r.connect()) as c:
         r.lock(c)
