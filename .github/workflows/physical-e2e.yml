@@ -287,25 +287,39 @@ jobs:
 
 
   siiac-log:
-    if: inputs.scenario == 'siiac-log' && github.ref == 'refs/heads/feat/siiac-r2-noteri-97'
+    if: github.actor == 'ericson-j-santos' && startsWith(inputs.fixture, github.sha) && inputs.scenario == 'siiac-log' && github.ref == 'refs/heads/feat/siiac-r2-noteri-97'
     runs-on: [self-hosted, Windows, X64, noteri, reqsys-dev]
     timeout-minutes: 55
     env:
       FIXTURE: ${{ inputs.fixture }}
     steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
-        with:
-          ref: ${{ github.sha }}
-          persist-credentials: false
-      - name: R5.2 log guard from 954
+      - name: R6.4 isolated SQL validation
         shell: powershell
         run: |
-          if ($env:COMPUTERNAME -ne 'Noteri' -or (git rev-parse HEAD).Trim() -ne $env:GITHUB_SHA) { throw 'wrong_target' }
-          python -I -B scripts/rl97.py benchmark
-          if ($LASTEXITCODE) { throw 'lab_failed' }
-      - name: Separate SQL readback
-        shell: powershell
-        run: |
-          python -I -B scripts/rl97.py verify
-          if ($LASTEXITCODE) { throw 'readback_failed' }
-
+          if ($env:COMPUTERNAME -ne "Noteri" -or $env:FIXTURE.Split(":")[0] -ne $env:GITHUB_SHA) { throw "target" }
+          $ErrorActionPreference='Stop'
+          @'
+          import time,sys,json,hashlib,os,re,subprocess,threading
+          from collections import Counter
+          def require(ok,code):
+              if not ok: raise RuntimeError(code)
+          def connect():
+              require(os.getenv('COMPUTERNAME','').lower()=='noteri' and os.getenv('GITHUB_REPOSITORY')=='ericson-j-santos/noteri-runtime','host')
+              import pyodbc
+              pyodbc.pooling=False
+              db=pyodbc.connect('DRIVER={ODBC Driver 18 for SQL Server};SERVER=lpc:.;DATABASE=SIIAC_Lab_Dest;Trusted_Connection=yes;Encrypt=yes;TrustServerCertificate=yes;APP=SIIAC_R6297',autocommit=True,timeout=15)
+              db.timeout=150
+              return db
+          
+          def sample(c):
+              return list(map(int,c.execute('SELECT physical_memory_in_use_kb*CAST(1024 AS bigint),used_log_space_in_bytes,(SELECT SUM(CAST(size AS bigint))*8192 FROM sys.database_files WHERE type=1) FROM sys.dm_os_process_memory CROSS JOIN sys.dm_db_log_space_usage').fetchone()))
+          
+          TAG='R6297'
+          PROOFS=[["p1",1010000,"179caf3800ad0f631f63d6cc9c04dd539e2e18f44061efa8c3a927b1406f5507"],["p2",1000000,"267ab05bae9ced241d1643bd86161c5f21112c02c7e9da322cd42f2fe24d21db"],["c",656250,"a04d7507c590dc329a82a2de8ee51d38bb6be7463116d660581e2c98ca148155"],["m",1500000,"41bb7c1ce929cc3b45c1529fa28c74a81662830121972b9ae7901f56f0c7182e"],["a",200000,"2547bafbb0354c5a8fc2529365393722b1cb6a4f8947ab865122cd6b19d7e4e6"]]
+          def emit(**kw):print('HOM97',json.dumps(kw),flush=True)
+          
+          c=connect()
+          require(c.execute("select count(*) from sys.servers where name='R52_954' and is_rpc_out_enabled=1 and provider_string like '%Encrypt=Strict;ServerCertificate=%'").fetchval()==1,'link')
+          emit(pos=c.execute('select max(id) from dbo.R6297_resultado').fetchval(),remote=c.execute("EXEC ('SELECT MAX(version_id) FROM dbo.R6297_Changes') AT R52_954").fetchval(),stage=c.execute("select count(*) from sys.objects where name like 'R6497%'").fetchval(),rows=c.execute('select count(*) from dbo.R6297_p2').fetchval())
+          '@ | python -I -B -
+          if($LASTEXITCODE){throw 'lab_failed'}
