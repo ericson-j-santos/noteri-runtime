@@ -18,6 +18,7 @@ def proof(mode):
     t=r.T
     with closing(r.connect()) as c:
         r.guard(c)
+        r.validate(c)
         lab.check(r.scalar(c,"SELECT COUNT(*) FROM sys.dm_server_services WHERE startup_type_desc='Automatic' AND status_desc='Running' AND servicename LIKE 'SQL Server%'")>=2,"automatic")
         lab.check(r.scalar(c,"SELECT command FROM msdb.dbo.sysjobsteps s JOIN msdb.dbo.sysjobs j ON s.job_id=j.job_id WHERE j.name=? AND j.enabled=1",lab.TASK).replace("\r","")==lab.sql_step(r),"job drift")
         for _ in range(100):
