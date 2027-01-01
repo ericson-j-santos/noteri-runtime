@@ -190,8 +190,12 @@ def version(c):
 
 def delta(c):
     p=version(c)
+    execsql(c,delta_sql(p))
+    return version(c)!=p
+
+def delta_sql(p):
     limit=cfg["max_changes"]
-    execsql(c,f"""SET NOCOUNT ON; SET XACT_ABORT ON;
+    return f"""SET NOCOUNT ON; SET XACT_ABORT ON;
 IF NOT EXISTS(SELECT 1 FROM {T}stage WHERE prior={p})
  INSERT {T}stage EXEC ('SET TRANSACTION ISOLATION LEVEL SERIALIZABLE; SELECT TOP ({limit+1}) {p},dirty,version_id,events,seq,{F} FROM dbo.{cfg['changes']} WHERE version_id>{p}') AT [{L}];
 SELECT * INTO #s FROM {T}stage WHERE prior={p};
@@ -206,8 +210,7 @@ BEGIN
  INSERT {T}cuts SELECT MAX(version_id),@n,SYSUTCDATETIME() FROM #s;
  COMMIT;
 END;
-DROP TABLE #s;""")
-    return version(c)!=p
+DROP TABLE #s;"""
 
 def status(c):
     log(progress=position(c),version=version(c),batches=scalar(c,f"SELECT COUNT(*) FROM {T}batch"),
