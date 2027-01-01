@@ -23,8 +23,6 @@ def capacity():
     print(json.dumps(dict(sql=x,services=y,shutdown=b'seshutdownprivilege' in query('whoami','/priv'),runner=b'actions.runner' in query('sc.exe','query','type=','service','state=','all','bufsize=','1000000'),task=TASK.lower().encode() in query('schtasks','/query','/fo','csv'),session=bool(os.getenv('SESSIONNAME')),interactive=bool(ctypes.windll.user32.GetShellWindow()))))
 MINUTES=1
 
-MINUTES=1
-
 import time, subprocess, hashlib
 from tempfile import TemporaryDirectory
 
@@ -44,6 +42,10 @@ def runtime():
         finally:
             sys.argv=saved
     check(r.T=="dbo."+TAG+"_" and r.N==1000000 and r.cfg["retry_seconds"]==2400,"scope")
+    r.remote_sql=r.SQL
+    r.SQL=r.SQL.replace("INSERT #r EXEC (@q) AT [R52_954];",f"INSERT #r SELECT seq,{r.F} FROM {r.T}snapshot WHERE seq BETWEEN @last+1 AND @hi;")
+    check(r.SQL!=r.remote_sql,"source drift")
+    r.modules[r.P]=r.SQL.replace("CREATE PROCEDURE","ALTER PROCEDURE",1)
     return r
 
 def evidence():
@@ -92,41 +94,13 @@ END;
 DECLARE @cut bigint=ISNULL((SELECT MAX(id) FROM {t}cuts),0);
 IF @cut=0
 BEGIN
-{r.delta_sql(0)}
+IF NOT EXISTS(SELECT 1 FROM {t}stage WHERE prior=0) THROW 52825,'missing delta',1;
+SELECT * INTO #s FROM {t}stage WHERE prior=0;
+{r.delta_sql(0).split("WHERE prior=0;")[-1]}
 END;
 IF ISNULL((SELECT MAX(id) FROM {t}cuts),0)<>4707 THROW 52815,'cut',1;
 UPDATE {t}control SET phase='LOADED' WHERE id=1;
 INSERT {t}events VALUES('loaded',@p,@@SPID,@boot,SYSUTCDATETIME());"""
-
-def setup(reboot):
-    r=runtime()
-    with closing(r.connect()) as c:
-        r.lock(c)
-        r.guard(c)
-        r.install(c)
-        check(r.position(c)==0 and not r.scalar(c,"SELECT COUNT(*) FROM msdb.dbo.sysjobs WHERE name=?",TASK),"profile occupied")
-        check(r.scalar(c,"SELECT COUNT(*) FROM sys.dm_server_services WHERE startup_type_desc='Automatic' AND status_desc='Running' AND servicename LIKE 'SQL Server Agent%'")==1,"agent")
-        step=sql_step(r)
-        t=r.T
-        sql=f"""SET XACT_ABORT ON; SET NOCOUNT ON; BEGIN TRAN;
-CREATE TABLE {t}control(id int PRIMARY KEY,phase varchar(20),boot datetime2,reboot bit,deadline datetime2);
-CREATE TABLE {t}events(id int IDENTITY PRIMARY KEY,kind varchar(32),pos int,session_id int,boot datetime2,instant datetime2);
-INSERT {t}control VALUES(1,'STOP_TEST',NULL,{int(reboot)},DATEADD(second,{r.cfg['retry_seconds']},SYSUTCDATETIME()));
-DECLARE @job uniqueidentifier,@rc int,@cmd nvarchar(max)=?,@freq int={MINUTES};
-EXEC @rc=msdb.dbo.sp_add_job @job_name=N'{TASK}',@enabled=1,@description=N'SIIAC R7.1 synthetic recovery #97',@job_id=@job OUTPUT;
-IF @rc<>0 THROW 52821,'job',1;
-EXEC @rc=msdb.dbo.sp_add_jobstep @job_id=@job,@step_name=N'R71',@subsystem=N'TSQL',@database_name=N'SIIAC_Lab_Dest',@command=@cmd;
-IF @rc<>0 THROW 52822,'step',1;
-EXEC @rc=msdb.dbo.sp_add_jobschedule @job_id=@job,@name=N'{TASK}-minute',@freq_type=4,@freq_interval=1,@freq_subday_type=4,@freq_subday_interval=@freq;
-IF @rc<>0 THROW 52823,'schedule',1;
-EXEC @rc=msdb.dbo.sp_add_jobserver @job_id=@job;
-IF @rc<>0 THROW 52824,'server',1;
-COMMIT;"""
-        r.execsql(c,sql,step)
-        check(r.scalar(c,"SELECT command FROM msdb.dbo.sysjobsteps s JOIN msdb.dbo.sysjobs j ON s.job_id=j.job_id WHERE j.name=?",TASK).replace("\r","")==step,"command")
-    print("installed",flush=True)
-    stop_test()
-
 def stop_test():
     r=runtime()
     t=r.T
@@ -176,6 +150,40 @@ def audit():
         print("independent=1000000 delta=0")
         r.verify(db)
 
+def stage():
+    r=runtime()
+    t=r.T
+    with closing(r.connect()) as c:
+        r.guard(c)
+        c.timeout=480
+        check(r.scalar(c,"SELECT description FROM msdb.dbo.sysjobs WHERE name=?",TASK)=="SIIAC R7.1 synthetic recovery #97","job")
+        check(r.position(c)==0,"already started")
+        r.execsql(c,"EXEC msdb.dbo.sp_update_job @job_name=?,@enabled=0",TASK)
+        time.sleep(3)
+        r.lock(c)
+        actual=r.scalar(c,"SELECT OBJECT_DEFINITION(OBJECT_ID(?))",r.P).replace("\r","").strip()
+        check(actual in (r.SQL.strip(),r.remote_sql.strip(),r.SQL.replace("CREATE PROCEDURE","ALTER PROCEDURE",1).strip()),"definition")
+        if not r.scalar(c,"SELECT OBJECT_ID(?)",t+"snapshot"):
+            r.execsql(c,f"CREATE TABLE {t}snapshot(seq int PRIMARY KEY,{r.D})")
+        cut="EXEC ('SELECT MAX(version_id) FROM dbo.R6297_Changes') AT [R52_954]"
+        check(r.scalar(c,cut)==4707,"source version")
+        for lo in range(1,r.N+1,25000):
+            hi=lo+24999
+            if not r.scalar(c,f"SELECT COUNT(*) FROM {t}snapshot WHERE seq BETWEEN {lo} AND {hi}"):
+                r.execsql(c,f"INSERT {t}snapshot EXEC ('SELECT seq,{r.F} FROM dbo.R6297_Base WHERE seq BETWEEN {lo} AND {hi}') AT [R52_954]")
+        check(r.scalar(c,f"SELECT COUNT(*) FROM {t}snapshot WHERE seq BETWEEN 1 AND {r.N}")==r.N,"incomplete")
+        r.execsql(c,r.delta_sql(0).split("SELECT * INTO #s")[0])
+        check(r.scalar(c,f"SELECT COUNT(*) FROM {t}stage WHERE prior=0 AND version_id<=4707")==4552 and r.scalar(c,cut)==4707,"cut")
+        r.execsql(c,r.SQL.replace("CREATE PROCEDURE","ALTER PROCEDURE",1))
+        step=sql_step(r)
+        check(" EXEC (" not in step,"remote in step")
+        r.execsql(c,"EXEC msdb.dbo.sp_update_jobstep @job_name=?,@step_id=1,@command=?",TASK,step)
+        check(r.scalar(c,"SELECT command FROM msdb.dbo.sysjobsteps s JOIN msdb.dbo.sysjobs j ON s.job_id=j.job_id WHERE j.name=?",TASK).replace("\r","")==step,"job drift")
+        r.execsql(c,f"UPDATE {t}control SET phase='STOP_TEST',deadline=DATEADD(second,2400,SYSUTCDATETIME()) WHERE id=1")
+    with closing(r.connect()) as c:
+        r.execsql(c,"EXEC msdb.dbo.sp_update_job @job_name=?,@enabled=1",TASK)
+    stop_test()
+
 def diagnose():
     r=runtime()
     with closing(r.connect()) as c:
@@ -206,4 +214,4 @@ def finish():
 
 if __name__=="__main__":
     check(os.environ.get("COMPUTERNAME","").lower()==HOST,"host")
-    {"diagnose":diagnose,"capacity":capacity,"inspect":inspect,"setup":lambda:setup(False),"full":lambda:setup(True),"evidence":evidence,"finish":finish,"audit":audit}[sys.argv[1]]()
+    {"stage":stage,"diagnose":diagnose,"capacity":capacity,"inspect":inspect,"setup":lambda:setup(False),"full":lambda:setup(True),"evidence":evidence,"finish":finish,"audit":audit}[sys.argv[1]]()
