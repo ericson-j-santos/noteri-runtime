@@ -287,72 +287,25 @@ jobs:
 
 
   siiac-log:
-    if: github.actor == 'ericson-j-santos' && startsWith(inputs.fixture, github.sha) && inputs.scenario == 'siiac-log' && github.ref == 'refs/heads/feat/siiac-r2-noteri-97'
+    if: inputs.scenario == 'siiac-log' && github.ref == 'refs/heads/feat/siiac-r2-noteri-97'
     runs-on: [self-hosted, Windows, X64, noteri, reqsys-dev]
     timeout-minutes: 55
     env:
       FIXTURE: ${{ inputs.fixture }}
     steps:
-      - name: R6.5 isolated SQL validation
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: R5.2 log guard from 954
         shell: powershell
         run: |
-          if ($env:COMPUTERNAME -ne "Noteri" -or $env:FIXTURE.Split(":")[0] -ne $env:GITHUB_SHA) { throw "target" }
-          $ErrorActionPreference='Stop'
-          @'
-          import time,sys,json,hashlib,os,re,subprocess,threading
-          from collections import Counter
-          def require(ok,code):
-              if not ok: raise RuntimeError(code)
-          def connect():
-              require(os.getenv('COMPUTERNAME','').lower()=='noteri' and os.getenv('GITHUB_REPOSITORY')=='ericson-j-santos/noteri-runtime','host')
-              import pyodbc
-              pyodbc.pooling=False
-              db=pyodbc.connect('DRIVER={ODBC Driver 18 for SQL Server};SERVER=lpc:.;DATABASE=SIIAC_Lab_Dest;Trusted_Connection=yes;Encrypt=yes;TrustServerCertificate=yes;APP=SIIAC_R6297',autocommit=True,timeout=15)
-              db.timeout=150
-              return db
-          
-          def sample(c):
-              return list(map(int,c.execute('SELECT physical_memory_in_use_kb*CAST(1024 AS bigint),used_log_space_in_bytes,(SELECT SUM(CAST(size AS bigint))*8192 FROM sys.database_files WHERE type=1) FROM sys.dm_os_process_memory CROSS JOIN sys.dm_db_log_space_usage').fetchone()))
-          
-          TAG='R6297'
-          # 01 Parametros
-          expected=[["p1",1010000,"d14fa8c79e96e5bab3266a26c4b2fb2f9a3a6385c812a5c5c1c58209fc19caa8"],["p2",1000000,"e19e4bc0fdbd8555116749f5d762023a980ef79aff7169e6cce76893549bd9d9"],["c",655627,"7560be62f9dadba21900fdc90a6b338c6a6a9672b22637266580b8a5ac06a209"],["m",1500000,"93977f976af615ca05f0bc5289084dfff2946554882cbdff3425346d330cb586"],["a",200000,"feed27cbdd96ef531baed789782c965a9224ec71e170b2ce17224e8408e52a36"]]
-          # 02 Processamento
-          def emit(**x):print('HOM97',json.dumps(x),flush=True)
-          c=connect()
-          c.timeout=480
-          data=list(c.execute('SELECT ini,fim,linhas,tamanho,logpct FROM dbo.R6297_marco ORDER BY fim'))
-          pos=0
-          for a,b,n,size,p in data:
-              require(a==pos+1 and a<=b and b-a<size,'gap')
-              pos=b
-          require(pos==1000000 and sum(x[2] for x in data)==4366250,'base')
-          emit(batches=len(data),peak_log=float(max(x[4] for x in data)),boundary=[list(x) for x in c.execute("SELECT ini,fim,CONVERT(varchar(30),instante,126) FROM dbo.R6297_marco WHERE fim=250000 OR ini=250001")])
-          require(c.execute("SELECT COUNT(*) FROM dbo.R6297_resultado WHERE id=4102").fetchval()==1,'delta')
-          for table,n,sha in expected:
-              h=hashlib.sha256()
-              count=0
-              last=None
-              for row in c.execute('SELECT * FROM dbo.R6297_'+table+' ORDER BY f01,occ'):
-                  key=(row[0],row[-1])
-                  require(last is None or key>last,'duplicate')
-                  last=key
-                  count+=1
-                  h.update(('|'.join('~' if x is None else str(int(x)) if isinstance(x,bool) else str(x) for x in row[:-1])+chr(10)).encode('ascii'))
-              emit(table=table,n=count,sha=h.hexdigest())
-              require(count==n and h.hexdigest()==sha,'mismatch')
-          require(c.execute('SELECT COUNT_BIG(*) FROM (SELECT f01 FROM dbo.R6297_m GROUP BY f01 HAVING COUNT_BIG(*)<>3) AS bad').fetchval()==0,'multiplicity')
-          
-          
-          
-          r=list(c.execute("""SELECT COUNT_BIG(DISTINCT f01),SUM(IIF(f17='R65B' AND f18='R65SECOND' AND f01 IN ('0070000','0970000'),1,0)),SUM(IIF(f17 IN ('R65A','STALE'),1,0)) FROM dbo.R6297_p2""").fetchone())
-          require(r==[1000000,2,0],'last')
-          for t,num in [('p1',4),('m',6)]:
-              require(c.execute("SELECT COUNT(*) FROM dbo.R6297_"+t+" WHERE f03='R65KEEP' AND f01 IN ('0070000','0970000')").fetchval()==num,'preserve')
-          require([x[0] for x in c.execute("select id from dbo.R6297_resultado order by id")]==[4102,4202,4502,4702,4707],'versions')
-          remaining=c.execute("EXEC ('SELECT COUNT_BIG(*) FROM dbo.R6297_Changes WHERE version_id>4707') AT R52_954").fetchval()
-          require(remaining==0,'pending')
-          emit(verified=True,stats=r,pending=remaining)
-          c.close()
-          '@ | python -I -B -
-          if($LASTEXITCODE){throw 'lab_failed'}
+          if ($env:COMPUTERNAME -ne 'Noteri' -or (git rev-parse HEAD).Trim() -ne $env:GITHUB_SHA) { throw 'wrong_target' }
+          python -I -B scripts/rl97.py benchmark
+          if ($LASTEXITCODE) { throw 'lab_failed' }
+      - name: Separate SQL readback
+        shell: powershell
+        run: |
+          python -I -B scripts/rl97.py verify
+          if ($LASTEXITCODE) { throw 'readback_failed' }
+
