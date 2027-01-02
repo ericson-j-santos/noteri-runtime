@@ -172,6 +172,44 @@ INTERVAL1705 = 300
 _next1705 = 0.0
 
 # 02 Processamento. Sem shell, credenciais, registro direto ou reexecução.
+# 01 Parâmetros do provedor instalado pela administração local.
+PROVIDER_FILE = Path(r"C:\Program Files\PC24x7\pc24x7_session.py")
+PROVIDER_POLICY = r"SOFTWARE\PC24x7\Maintenance"
+PROVIDER_API = 1
+
+# 02 Processamento. Não procurar módulos no checkout ou no perfil do usuário.
+def _provider_pin():
+    with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, PROVIDER_POLICY, 0,
+                         winreg.KEY_READ | winreg.KEY_WOW64_64KEY) as key:
+        digest, kind = winreg.QueryValueEx(key, "ProviderSHA256")
+        if kind != winreg.REG_SZ or not re.fullmatch("[0-9a-f]{64}", digest):
+            raise WatchdogError("provider_pin_invalid")
+        return digest
+
+
+def protected_provider():
+    import types
+    require_noteri()
+    try:
+        pin = _provider_pin()
+        if PROVIDER_FILE.resolve(strict=True) != PROVIDER_FILE:
+            raise WatchdogError("provider_redirect")
+        source = PROVIDER_FILE.read_bytes()
+    except FileNotFoundError:
+        return None
+    if hashlib.sha256(source).hexdigest() != pin:
+        raise WatchdogError("provider_digest_invalid")
+    # Usar os mesmos bytes conferidos, sem cache .pyc ou importação por nome.
+    module = types.ModuleType("pc24x7_session")
+    module.__file__ = str(PROVIDER_FILE)
+    exec(compile(source, module.__file__, "exec"), module.__dict__)
+    if (getattr(module, "MAINTENANCE_API", None) != PROVIDER_API or
+        not all(callable(getattr(module, n, None)) for n in
+                ("exclusive_snapshot", "authorized_upgrade"))):
+        raise WatchdogError("provider_incompatible")
+    return module
+
+
 def maintain1705(provider):
     global _next1705
     if runtime_profile() != "NORMAL" or require_noteri().upper() != "NOTERI":
@@ -180,6 +218,8 @@ def maintain1705(provider):
     if now < _next1705:
         return "deferred"
     _next1705 = now + INTERVAL1705
+    if provider is protected_provider:
+        provider = protected_provider()
     if provider is None:
         return "provider_missing"
     with provider.exclusive_snapshot(REPO1705, RUN1705, timeout=5) as session:
@@ -281,7 +321,7 @@ def cycle(runner_home: Path) -> dict[str, Any]:
         "observed_at": now_iso(),
     }
     try:
-        payload["maintenance1705"] = maintain1705(sys.modules.get("pc24x7_session"))
+        payload["maintenance1705"] = maintain1705(protected_provider)
     except Exception:
         payload["maintenance1705"] = "blocked"
     atomic_json(state_path(), payload)
