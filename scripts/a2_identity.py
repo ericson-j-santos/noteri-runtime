@@ -35,19 +35,42 @@ def _enroll(directory, role, protect, unprotect):
             "fingerprint":hashlib.sha256(raw).hexdigest()}
 
 
+def _account_sid():
+    import win32api, win32security, win32con
+    token = win32security.OpenProcessToken(win32api.GetCurrentProcess(), win32con.TOKEN_QUERY)
+    try:
+        sid = win32security.GetTokenInformation(token, win32security.TokenUser)[0]
+        return win32security.ConvertSidToStringSid(sid)
+    finally:
+        token.Close()
+
+
+def _admit(grant, host, sid, now):
+    if not (host in ROLES and isinstance(sid,str) and sid.startswith("S-1-5-21-")
+            and grant.account_sid == sid and grant.host == host and grant.role == ROLES[host]
+            and grant.root == str(ROOT) and grant.operation == "A2_ENROLL_IDENTITY"
+            and grant.session_validated is True and grant.dedicated_account is True
+            and grant.acl_verified is True and grant.inventory_verified is True
+            and grant.independent_review is True and grant.session_id
+            and grant.issued <= now < grant.expires <= grant.issued + 300):
+        raise PermissionError("admission required")
+
+
 def provision_local(session):
+    import time
     import ctypes
     import win32crypt
     host = socket.gethostname().upper()
     if os.name != "nt" or host not in ROLES or not ctypes.windll.shell32.IsUserAnAdmin():
         raise PermissionError("local administrator required")
     role = ROLES[host]
-    with session.exclusive_enrollment(host=host,role=role,root=str(ROOT)) as grant:
-        if not (grant.session_validated is True and grant.dedicated_account is True
-                and grant.acl_verified is True and grant.inventory_verified is True
-                and grant.independent_review is True and ROOT.resolve(strict=True)==ROOT
-                and grant.consume_once() is True):
+    sid = _account_sid()
+    with session.exclusive_enrollment(host=host,role=role,root=str(ROOT),
+            operation="A2_ENROLL_IDENTITY",account_sid=sid) as grant:
+        _admit(grant, host, sid, time.time())
+        if ROOT.resolve(strict=True)!=ROOT or grant.consume_once() is not True:
             raise PermissionError("admission required")
+        _admit(grant, host, _account_sid(), time.time())
         entropy = ("PC24x7/A2/enroll/v1/"+role).encode()
         # User-bound Windows DPAPI, no machine-wide decryption flag or interactive prompt.
         return _enroll(ROOT,role,
