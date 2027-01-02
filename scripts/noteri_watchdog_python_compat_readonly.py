@@ -16,8 +16,8 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 
 CONFIRM = "CHECK-NOTERI-TASK-PYTHON-READONLY"
-OLD_SHA = "cc06e6530ca57058db22651ac75d623f6ec921c1"
-OLD_DIGEST = "090728ba5f52360654cacac6bf44366fb6e03c7016ddea763ce62c425c2f76a0"
+OLD_SHA = "0ffc674c005ab9118668ab7ae55955b047c15d54"
+OLD_DIGEST = "7699e2088d888d6c22a753f71bd7f238b907509f9ee9db0abdbd3565bfda915d"
 SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 DIGEST_RE = re.compile(r"^[0-9a-f]{64}$")
 NS = {"t": "http://schemas.microsoft.com/windows/2004/02/mit/task"}
