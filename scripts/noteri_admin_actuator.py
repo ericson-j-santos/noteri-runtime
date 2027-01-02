@@ -10,7 +10,33 @@ def elevated(): return os.name=="nt" and bool(ctypes.windll.shell32.IsUserAnAdmi
 def run(argv,timeout=300):
  r=subprocess.run(argv,capture_output=True,text=True,encoding="utf-8",errors="replace",timeout=timeout,check=False)
  return {"exit_code":r.returncode}
-def execute(cap):
+
+A2_OPERATION = "A2_ENROLL_IDENTITY"
+A2_DIGEST = "e0b66f0bf2057b5c453ac89af2102f007533352d3ca738506262c381d4fed071"
+
+
+def _a2_enroll(session):
+    """Only a trusted in-process gateway session may supply the enrollment lease."""
+    import hashlib
+    import types
+    if socket.gethostname().upper() != "NOTERI" or session is None:
+        raise PermissionError("A2_SESSION_REQUIRED")
+    if not callable(getattr(session, "exclusive_enrollment", None)):
+        raise PermissionError("A2_SESSION_INVALID")
+    path = Path(__file__).resolve(strict=True).with_name("a2_identity.py")
+    if path.resolve(strict=True) != path:
+        raise PermissionError("A2_REDIRECT")
+    source = path.read_bytes().replace(b"\r\n", b"\n")
+    if hashlib.sha256(source).hexdigest() != A2_DIGEST:
+        raise PermissionError("A2_SOURCE_MISMATCH")
+    module = types.ModuleType("a2_identity")
+    exec(compile(source, str(path), "exec"), module.__dict__)
+    result = module.provision_local(session)
+    return {k: result[k] for k in ("role", "created", "public", "fingerprint")}
+
+def execute(cap, *, session=None):
+ if cap == A2_OPERATION:
+  return _a2_enroll(session)
  if cap=="windows-health":
   return {"checkhealth":run(["dism.exe","/Online","/Cleanup-Image","/CheckHealth"],180),
           "scanhealth":run(["dism.exe","/Online","/Cleanup-Image","/ScanHealth"],900),
