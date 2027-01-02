@@ -6,7 +6,30 @@ from pathlib import Path
 TASK=r"\Automation\NoteriGovernedAdminActuator"
 CONFIRM="INSTALL-NOTERI-GOVERNED-ADMIN-ACTUATOR"
 def admin(): return os.name=="nt" and bool(ctypes.windll.shell32.IsUserAnAdmin())
+def install_a2():
+ import hashlib,types
+ if not admin() or not sys.flags.isolated or socket.gethostname().upper()!="NOTERI":
+  return 3
+ source=Path(__file__).resolve(strict=True).parent
+ launcher=source/"noteri_a2_launcher.py"
+ if launcher.resolve(strict=True)!=launcher:
+  return 3
+ data=launcher.read_bytes().replace(b"\r\n",b"\n")
+ if hashlib.sha256(data).hexdigest()!="47811c8d6a3b196f68fb9cb70d02c32002b92ba35b44af0a7e9857a1dff1ffce":
+  return 3
+ module=types.ModuleType("noteri_a2_launcher")
+ module.__file__=str(launcher)
+ exec(compile(data,str(launcher),"exec"),module.__dict__)
+ # Stage only the pinned bytes, including the launcher itself.
+ result=module.install(source,data)
+ print(json.dumps(result))
+ return 0
+
 def main():
+ if sys.argv[1:]==["--install-a2"]:
+  return install_a2()
+ if "--install-a2" in sys.argv:
+  return 3
  p=argparse.ArgumentParser();p.add_argument("--actuator",type=Path,required=True);p.add_argument("--confirm",required=True);a=p.parse_args()
  if a.confirm!=CONFIRM or socket.gethostname().casefold()!="noteri" or not admin() or not a.actuator.is_file():
   print(json.dumps({"ok":False,"state":"install_blocked"}));return 3
