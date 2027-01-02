@@ -330,6 +330,31 @@ def safe_failure_reason(exc: BaseException) -> str:
     return "UNCLASSIFIED_UPGRADE_BLOCKED"
 
 
+def governed_upgrade(adapter, req, confirm):
+    import time
+    req.validate()
+    if confirm != CONFIRM or adapter.watchdog.runtime_profile() != "NORMAL":
+        raise UpgradeBlocked("ADMISSION_REQUIRED")
+    adapter.require_upgrade_privilege()
+    provider = adapter.watchdog.protected_provider()
+    if provider is None:
+        raise UpgradeBlocked("PROVIDER_MISSING")
+    scope = dict(operation=CONFIRM, repository=REPOSITORY, host="Noteri",
+                 old_sha=req.old_sha, old_digest=req.old_digest,
+                 target_sha=req.target_sha, target_digest=req.target_digest,
+                 correlation_id=req.correlation_id, restart=False)
+    with provider.authorized_upgrade(**scope) as permit:
+        now = time.time()
+        if (permit.scope != scope or permit.verified is not True or
+            permit.session_validated is not True or permit.exclusive is not True or
+            permit.independent_review is not True or not permit.session_id or
+            not permit.issued <= now < permit.expires <= permit.issued + 300):
+            raise UpgradeBlocked("PROVIDER_DENIED")
+        if permit.consume_once() is not True or time.time() >= permit.expires:
+            raise UpgradeBlocked("PERMIT_UNAVAILABLE")
+        return transact(adapter, req, adapter.root, authorized=True, confirm=confirm)
+
+
 def main() -> int:
     p = argparse.ArgumentParser()
     p.add_argument("--repo-root", type=Path, required=True)
@@ -345,8 +370,10 @@ def main() -> int:
         req = Request(args.old_sha, args.old_digest, args.target_sha, args.target_digest,
                       args.correlation_id)
         adapter = WindowsAdapter(args.repo_root)
-        result = transact(adapter, req, adapter.root, authorized=args.mode == "upgrade",
-                          confirm=args.confirm)
+        if args.mode == "upgrade":
+            result = governed_upgrade(adapter, req, args.confirm)
+        else:
+            result = transact(adapter, req, adapter.root, authorized=False)
         print(json.dumps(result, sort_keys=True))
         return 0
     except (UpgradeBlocked, OSError, ValueError, KeyError, RuntimeError,
