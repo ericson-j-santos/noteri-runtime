@@ -275,6 +275,7 @@ def inventory(expected_sha: str, correlation_id: str, confirm: str) -> dict[str,
         "model_name": MODEL_NAME,
         "model": model,
         "blocking_reasons": sorted(set(reasons)),
+        "maintenance": maintenance_inventory(),
         "source_sha_verified": True,
         "installation_authorized": False,
         "ready_for_builder": False,
@@ -286,6 +287,33 @@ def inventory(expected_sha: str, correlation_id: str, confirm: str) -> dict[str,
         "inference_performed": False,
         "model_downloaded": False,
     }
+
+
+def maintenance_inventory():
+    """Read metadata only. Never import or invoke the privileged provider."""
+    import ctypes
+    data = {"admin": bool(ctypes.windll.shell32.IsUserAnAdmin()),
+            "file": "unknown", "pin": "unknown", "matches": False}
+    try:
+        pin = watchdog._provider_pin()
+        data["pin"] = "present"
+    except FileNotFoundError:
+        data["pin"] = "missing"
+    except (OSError, watchdog.WatchdogError, TypeError):
+        data["pin"] = "unverified"
+    try:
+        p = watchdog.PROVIDER_FILE
+        if p.resolve(strict=True) != p or not p.is_file():
+            data["file"] = "invalid"
+        else:
+            data["file"] = "present"
+            if data["pin"] == "present":
+                data["matches"] = hashlib.sha256(p.read_bytes()).hexdigest() == pin
+    except FileNotFoundError:
+        data["file"] = "missing"
+    except OSError:
+        data["file"] = "unverified"
+    return data
 
 
 def main() -> int:
