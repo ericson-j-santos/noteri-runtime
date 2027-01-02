@@ -108,7 +108,7 @@ jobs:
           $report | Add-Member -NotePropertyName rules_sha -NotePropertyValue $env:RULES_SHA
           $report | Add-Member -NotePropertyName run_id -NotePropertyValue $env:GITHUB_RUN_ID
           $report | Add-Member -NotePropertyName run_attempt -NotePropertyValue $env:GITHUB_RUN_ATTEMPT
-          $safe = $report | Select-Object result,correlation_id,source_workflow_sha,expected_sha,rules_sha,source_sha_verified,state_changed,production_touched,installation_authorized,ready_for_builder,task_action_verified,installed_source_sha,installed_release_sha256,task_definition_sha256,installed_attested,live_task_s4u,profile,run_id,run_attempt
+          $safe = $report | Select-Object maintenance,result,correlation_id,source_workflow_sha,expected_sha,rules_sha,source_sha_verified,state_changed,production_touched,installation_authorized,ready_for_builder,task_action_verified,installed_source_sha,installed_release_sha256,task_definition_sha256,installed_attested,live_task_s4u,profile,run_id,run_attempt
           $bytes = [Text.Encoding]::UTF8.GetBytes(($safe | ConvertTo-Json -Compress))
           $digest = [BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash($bytes)).Replace('-','').ToLowerInvariant()
           Write-Output "A2_READBACK $digest $([Convert]::ToBase64String($bytes))"
