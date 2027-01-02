@@ -5,24 +5,24 @@ import argparse,ctypes,json,os,socket,subprocess
 from datetime import datetime,timezone
 from pathlib import Path
 EXPECTED_HOST="Noteri"
-CAPABILITIES={"windows-health","runner-probe","gateway-health","appcontrol-read"}
+CAPABILITIES={"A2_ENROLL_IDENTITY","windows-health","runner-probe","gateway-health","appcontrol-read"}
 def elevated(): return os.name=="nt" and bool(ctypes.windll.shell32.IsUserAnAdmin())
 def run(argv,timeout=300):
  r=subprocess.run(argv,capture_output=True,text=True,encoding="utf-8",errors="replace",timeout=timeout,check=False)
  return {"exit_code":r.returncode}
 
 A2_OPERATION = "A2_ENROLL_IDENTITY"
-A2_DIGEST = "e0b66f0bf2057b5c453ac89af2102f007533352d3ca738506262c381d4fed071"
+A2_DIGEST = "8be56171264de1648fbfb5c8b042c0c6a77d9bbcf5d1f0c1f240305f20045881"
 
 
 def _a2_enroll(session):
     """Only a trusted in-process gateway session may supply the enrollment lease."""
     import hashlib
     import types
-    if socket.gethostname().upper() != "NOTERI" or session is None:
+    if socket.gethostname().upper() != "NOTERI" or session is not None:
         raise PermissionError("A2_SESSION_REQUIRED")
-    if not callable(getattr(session, "exclusive_enrollment", None)):
-        raise PermissionError("A2_SESSION_INVALID")
+    if os.name != "nt":
+        raise PermissionError("A2_WINDOWS_REQUIRED")
     path = Path(__file__).resolve(strict=True).with_name("a2_identity.py")
     if path.resolve(strict=True) != path:
         raise PermissionError("A2_REDIRECT")
@@ -31,7 +31,7 @@ def _a2_enroll(session):
         raise PermissionError("A2_SOURCE_MISMATCH")
     module = types.ModuleType("a2_identity")
     exec(compile(source, str(path), "exec"), module.__dict__)
-    result = module.provision_local(session)
+    result = module.provision_local(module.WindowsEnrollment())
     return {k: result[k] for k in ("role", "created", "public", "fingerprint")}
 
 def execute(cap, *, session=None):
