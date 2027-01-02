@@ -12,7 +12,7 @@ class Enrollment(unittest.TestCase):
 
     def test_denied(self):
         with patch.object(controller.socket,"gethostname",return_value="NOTERI"):
-            for bad in (None,{},{"session_validated":True}):
+            for bad in ({},{"session_validated":True}):
                 self.assertRaises(PermissionError,self.invoke,bad)
         with patch.object(controller.socket,"gethostname",return_value="other"):
             self.assertRaises(PermissionError,self.invoke,Mock())
@@ -38,12 +38,12 @@ class Enrollment(unittest.TestCase):
             real_exec=exec
             def simulate(code,env):
                 real_exec(code,env)
-                env.update(ROOT=root,_account_sid=lambda:sid,os=SimpleNamespace(name="nt",fsync=os.fsync,urandom=os.urandom))
+                env.update(WindowsEnrollment=lambda:session,ROOT=root,_account_sid=lambda:sid,os=SimpleNamespace(name="nt",fsync=os.fsync,urandom=os.urandom))
             with patch.object(controller.socket,"gethostname",return_value="NOTERI"),patch.object(
-                    controller,"exec",simulate,create=True),patch.dict(sys.modules,win32crypt=win),patch.object(
+                    controller,"exec",simulate,create=True),patch.object(controller,"os",SimpleNamespace(name="nt")),patch.dict(sys.modules,win32crypt=win),patch.object(
                     ctypes,"windll",SimpleNamespace(shell32=SimpleNamespace(IsUserAnAdmin=lambda:True)),create=True):
-                one=self.invoke(session)
-                two=self.invoke(session)
+                one=self.invoke(None)
+                two=self.invoke(None)
                 self.assertTrue(one["created"])
                 self.assertFalse(two["created"])
                 self.assertEqual(one["public"],two["public"])
