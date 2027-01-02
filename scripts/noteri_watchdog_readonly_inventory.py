@@ -313,6 +313,23 @@ def maintenance_inventory():
         data["file"] = "missing"
     except OSError:
         data["file"] = "unverified"
+    import winreg, base64
+    found = []
+    for name in ("GatewayPublicKey", "Reviewer954PublicKey"):
+        try:
+            with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, watchdog.PROVIDER_POLICY, 0,
+                                winreg.KEY_READ | winreg.KEY_WOW64_64KEY) as key:
+                raw,kind=winreg.QueryValueEx(key,name)
+            public=base64.b64decode(raw,validate=True)
+            if kind!=winreg.REG_SZ or len(public)!=32 or not any(public):
+                raise ValueError()
+            found.append(public)
+            data[name]="configured"
+        except FileNotFoundError:
+            data[name]="missing"
+        except (TypeError,ValueError,OSError):
+            data[name]="unverified"
+    data["distinct_keys"]=len(set(found))==2
     return data
 
 
