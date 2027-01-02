@@ -109,7 +109,7 @@ IF ISNULL((SELECT MAX(id) FROM {t}cuts),0)<>4707 THROW 52815,'cut',1;
 UPDATE {t}control SET phase='LOADED' WHERE id=1;
 INSERT {t}events VALUES('loaded',@p,@@SPID,@boot,SYSUTCDATETIME());"""
 
-def setup(reboot):
+def setup(reboot,transfer_fn=None):
     r=runtime()
     with closing(r.connect()) as c:
         r.lock(c)
@@ -137,7 +137,7 @@ COMMIT;"""
         r.execsql(c,sql,step)
         check(r.scalar(c,"SELECT command FROM msdb.dbo.sysjobsteps s JOIN msdb.dbo.sysjobs j ON s.job_id=j.job_id WHERE j.name=?",TASK).replace("\r","")==step,"command")
     print("installed",flush=True)
-    stage()
+    (transfer_fn or stage)()
 
 def stop_test():
     r=runtime()
